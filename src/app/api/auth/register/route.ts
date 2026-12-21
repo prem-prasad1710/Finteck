@@ -35,7 +35,11 @@ export async function POST(request: Request) {
       return created;
     });
 
-    const token = await createSession(user);
+    const token = await createSession({
+      id: String(user.id),
+      email: String(user.email),
+      name: String(user.name),
+    });
     (await cookies()).set(sessionCookieName, token, sessionCookieOptions());
     return Response.json({ user }, { status: 201 });
   } catch (error) {

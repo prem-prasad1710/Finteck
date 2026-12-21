@@ -37,7 +37,11 @@ export async function POST(request: Request) {
       INSERT INTO audit_logs (user_id, action, record_type, record_id)
       VALUES (${user.id}, 'account.signed_in', 'user', ${user.id})
     `;
-    const token = await createSession(user);
+    const token = await createSession({
+      id: String(user.id),
+      email: String(user.email),
+      name: String(user.name),
+    });
     (await cookies()).set(sessionCookieName, token, sessionCookieOptions());
     return Response.json({ user: { id: user.id, email: user.email, name: user.name } });
   } catch (error) {

@@ -62,12 +62,22 @@ type Section =
   | "Settings";
 
 type Transaction = {
+  id?: string;
   name: string;
   category: string;
   date: string;
   amount: number;
   icon: LucideIcon;
   tone: string;
+};
+
+type SessionUser = { id: string; email: string; name: string };
+type LiveOverview = {
+  income: string;
+  expenses: string;
+  savings: string;
+  categories: { category: string; amount: string }[];
+  cashFlow: { month: string; income: string; expenses: string }[];
 };
 
 const navigation: { label: string; icon: LucideIcon }[][] = [
@@ -103,6 +113,58 @@ const transactionsSeed: Transaction[] = [
   { name: "Metro card recharge", category: "Transport", date: "18 Jun 2025", amount: -1000, icon: ArrowLeftRight, tone: "blue" },
   { name: "Electricity bill", category: "Utilities", date: "17 Jun 2025", amount: -1850, icon: ReceiptText, tone: "lavender" },
 ];
+
+const categoryColors = ["#477c6b", "#d0a76e", "#7592b4", "#b58e9b", "#d7d4cb"];
+const categoryTones = ["sand", "green", "peach", "blue", "lavender"];
+const categoryIcons: Record<string, LucideIcon> = {
+  Housing: House,
+  Salary: Wallet,
+  Transport: ArrowLeftRight,
+};
+
+function mapApiTransaction(item: {
+  id: string;
+  name: string;
+  category: string;
+  type: "INCOME" | "EXPENSE";
+  amount: string;
+  occurredAt: string;
+}): Transaction {
+  const date = new Date(`${item.occurredAt}T00:00:00`).toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+  const categoryIndex = ["Housing", "Groceries", "Food", "Transport", "Shopping"].indexOf(item.category);
+  return {
+    id: item.id,
+    name: item.name,
+    category: item.category,
+    date,
+    amount: Number(item.amount) * (item.type === "INCOME" ? 1 : -1),
+    icon: categoryIcons[item.category] ?? ReceiptText,
+    tone: categoryIndex >= 0 ? categoryTones[categoryIndex] : "green",
+  };
+}
+
+async function fetchAccountData() {
+  const [transactionsResponse, overviewResponse, safeToSpendResponse] = await Promise.all([
+    fetch("/api/transactions", { cache: "no-store" }),
+    fetch("/api/finance/overview", { cache: "no-store" }),
+    fetch("/api/finance/safe-to-spend", { cache: "no-store" }),
+  ]);
+  if (!transactionsResponse.ok || !overviewResponse.ok) {
+    throw new Error("Unable to load your financial information.");
+  }
+  const transactionsData = await transactionsResponse.json();
+  const overviewData = await overviewResponse.json();
+  const safeData = safeToSpendResponse.ok ? await safeToSpendResponse.json() : null;
+  return {
+    transactions: transactionsData.transactions.map(mapApiTransaction) as Transaction[],
+    overview: overviewData as LiveOverview,
+    safeToSpend: safeData ? Number(safeData.safeToSpend) : undefined,
+  };
+}
 
 const cashFlowData = [
   { month: "Jan", income: 72, expenses: 45 },
@@ -165,7 +227,7 @@ function TransactionRows({ rows }: { rows: Transaction[] }) {
       {rows.map((transaction, index) => {
         const Icon = transaction.icon;
         return (
-          <div className="transaction-row" key={`${transaction.name}-${index}`}>
+          <div className="transaction-row" key={transaction.id ?? `${transaction.name}-${index}`}>
             <span className={`transaction-icon ${transaction.tone}`}><Icon size={17} strokeWidth={1.8} /></span>
             <span className="transaction-name">
               <strong>{transaction.name}</strong>
@@ -181,28 +243,90 @@ function TransactionRows({ rows }: { rows: Transaction[] }) {
   );
 }
 
+function AccountAccessDialog({
+  onClose,
+  onAuthenticated,
+}: {
+  onClose: () => void;
+  onAuthenticated: (user: SessionUser) => Promise<void>;
+}) {
+  const [registering, setRegistering] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPending(true);
+    setError("");
+    const formData = new FormData(event.currentTarget);
+    try {
+      const response = await fetch(`/api/auth/${registering ? "register" : "login"}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: formData.get("email"),
+          password: formData.get("password"),
+          ...(registering ? { name: formData.get("name") } : {}),
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Unable to sign in.");
+      await onAuthenticated(data.user);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to reach the finance service.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <section className="dialog" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
+        <div className="dialog-heading">
+          <div><p className="eyebrow">YOUR FINANCES, YOURS</p><h2 id="account-dialog-title">{registering ? "Create your account" : "Welcome back"}</h2></div>
+          <button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={18} /></button>
+        </div>
+        <p className="account-dialog-copy">Your transactions are private to your account. PaisaPilot will never ask for your banking password or UPI PIN.</p>
+        <form className="transaction-form" onSubmit={submit}>
+          {registering ? <label>Your name<input name="name" autoComplete="name" required maxLength={80} /></label> : null}
+          <label>Email<input name="email" type="email" autoComplete="email" required maxLength={254} /></label>
+          <label>Password<input name="password" type="password" autoComplete={registering ? "new-password" : "current-password"} required minLength={registering ? 12 : 1} maxLength={128} /></label>
+          {error ? <p className="form-error" role="alert">{error}</p> : null}
+          <button className="primary-button full-button" type="submit" disabled={pending}>{pending ? "Please wait…" : registering ? "Create account" : "Sign in"}</button>
+        </form>
+        <button className="account-mode-button" onClick={() => { setRegistering((value) => !value); setError(""); }}>
+          {registering ? "Already have an account? Sign in" : "New to PaisaPilot? Create an account"}
+        </button>
+      </section>
+    </div>
+  );
+}
+
 function NewTransactionDialog({
   onClose,
   onSave,
 }: {
   onClose: () => void;
-  onSave: (transaction: Transaction) => void;
+  onSave: (transaction: Transaction) => Promise<void>;
 }) {
+  const [error, setError] = useState("");
+
   function submitTransaction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const amount = Number(formData.get("amount"));
     const name = String(formData.get("name")).trim();
     if (!name || !Number.isSafeInteger(amount) || amount <= 0) return;
-    const category = String(formData.get("category"));
-    onSave({
+    const type = String(formData.get("type"));
+    const category = type === "Income" ? "Salary" : String(formData.get("category"));
+    void onSave({
       name,
       category,
       date: "Just now",
-      amount: formData.get("type") === "Income" ? amount : -amount,
+      amount: type === "Income" ? amount : -amount,
       icon: category === "Housing" ? House : ReceiptText,
       tone: category === "Food & drink" ? "peach" : "green",
-    });
+    }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Unable to save the transaction."));
   }
 
   return (
@@ -218,7 +342,8 @@ function NewTransactionDialog({
             <label>Amount<input name="amount" type="number" min="1" step="1" placeholder="0" required /></label>
             <label>Type<select name="type"><option>Expense</option><option>Income</option></select></label>
           </div>
-          <label>Category<select name="category"><option>Food & drink</option><option>Housing</option><option>Transport</option><option>Utilities</option><option>Shopping</option><option>Income</option><option>Other</option></select></label>
+          <label>Category<select name="category"><option>Food</option><option>Groceries</option><option>Housing</option><option>Transport</option><option>Utilities</option><option>Shopping</option><option>Healthcare</option><option>Entertainment</option><option>Education</option><option>EMI</option><option>Travel</option><option>Other</option></select></label>
+          {error ? <p className="form-error" role="alert">{error}</p> : null}
           <button className="primary-button full-button" type="submit"><Plus size={16} /> Save transaction</button>
         </form>
       </section>
@@ -230,18 +355,41 @@ function Overview({
   transactions,
   onNavigate,
   onAddTransaction,
+  liveData,
+  safeToSpend,
+  userName,
 }: {
   transactions: Transaction[];
   onNavigate: (section: Section) => void;
   onAddTransaction: () => void;
+  liveData: LiveOverview | null;
+  safeToSpend?: number;
+  userName?: string;
 }) {
+  const liveCategories = liveData?.categories.map((category, index) => ({
+    name: category.category,
+    amount: Number(category.amount),
+    color: categoryColors[index % categoryColors.length],
+  }));
+  const displayedCategories = liveCategories?.length ? liveCategories : categoryData;
+  const displayedCashFlow = liveData
+    ? liveData.cashFlow.map((month) => ({
+        month: month.month,
+        income: Number(month.income) / 1000,
+        expenses: Number(month.expenses) / 1000,
+      }))
+    : cashFlowData;
+  const monthlyIncome = liveData ? Number(liveData.income) : 85000;
+  const monthlyExpenses = liveData ? Number(liveData.expenses) : 50320;
+  const monthlySavings = liveData ? Number(liveData.savings) : 21400;
+
   return (
     <>
       <div className="page-heading overview-heading">
         <div>
-          <p className="eyebrow">MONDAY, 23 JUNE 2025</p>
-          <h1>Good morning, Aditi <span className="wave">✳</span></h1>
-          <p className="page-subtitle">Here&apos;s where your money stands today.</p>
+          <p className="eyebrow">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "2-digit", month: "long", year: "numeric" }).toUpperCase()}</p>
+          <h1>Good morning, {userName ?? "Aditi"} <span className="wave">✳</span></h1>
+          <p className="page-subtitle">{liveData ? "Your account activity, updated from your saved transactions." : "Here's where your money stands today."}</p>
         </div>
         <button className="primary-button" onClick={onAddTransaction}><Plus size={16} /> Add transaction</button>
       </div>
@@ -249,23 +397,23 @@ function Overview({
       <section className="summary-grid" aria-label="Monthly financial summary">
         <article className="summary-card">
           <div className="summary-label">Monthly income <span className="summary-icon income"><ArrowDownRight size={16} /></span></div>
-          <strong>{money(85000)}</strong>
-          <p><span className="trend-up"><ArrowUpRight size={13} /> 8.2%</span> <span>vs. last month</span></p>
+          <strong>{money(monthlyIncome)}</strong>
+          <p><span className="trend-up"><ArrowUpRight size={13} /> {liveData ? "INR" : "8.2%"}</span> <span>{liveData ? "this month" : "vs. last month"}</span></p>
         </article>
         <article className="summary-card">
           <div className="summary-label">Total expenses <span className="summary-icon expenses"><ArrowUpRight size={16} /></span></div>
-          <strong>{money(50320)}</strong>
-          <p><span className="trend-down"><ArrowDownRight size={13} /> 3.4%</span> <span>vs. last month</span></p>
+          <strong>{money(monthlyExpenses)}</strong>
+          <p><span className="trend-down"><ArrowDownRight size={13} /> {liveData ? "INR" : "3.4%"}</span> <span>{liveData ? "this month" : "vs. last month"}</span></p>
         </article>
         <article className="summary-card">
           <div className="summary-label">Saved this month <span className="summary-icon saved"><Target size={15} /></span></div>
-          <strong>{money(21400)}</strong>
-          <p><span className="neutral-trend">25.2%</span> <span>of monthly income</span></p>
+          <strong>{money(monthlySavings)}</strong>
+          <p><span className="neutral-trend">{monthlyIncome > 0 ? `${((monthlySavings / monthlyIncome) * 100).toFixed(1)}%` : "0%"}</span> <span>of monthly income</span></p>
         </article>
         <article className="summary-card available-card">
           <div className="summary-label">Available to spend <span className="summary-icon available"><Wallet size={15} /></span></div>
-          <strong>{money(14280)}</strong>
-          <p><span>Safe for the rest of June</span></p>
+          <strong>{money(safeToSpend ?? 14280)}</strong>
+          <p><span>{liveData ? "Calculated from your plan" : "Safe for the rest of June"}</span></p>
         </article>
       </section>
 
@@ -278,7 +426,7 @@ function Overview({
           <div className="chart-legend"><span><i className="legend-income" /> Income</span><span><i className="legend-expenses" /> Expenses</span></div>
           <div className="cashflow-chart">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={cashFlowData} margin={{ top: 10, right: 4, left: -18, bottom: 0 }}>
+              <AreaChart data={displayedCashFlow} margin={{ top: 10, right: 4, left: -18, bottom: 0 }}>
                 <defs>
                   <linearGradient id="incomeFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#467b6a" stopOpacity={0.14} /><stop offset="95%" stopColor="#467b6a" stopOpacity={0} /></linearGradient>
                   <linearGradient id="expenseFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#d2a66c" stopOpacity={0.16} /><stop offset="95%" stopColor="#d2a66c" stopOpacity={0} /></linearGradient>
@@ -303,16 +451,16 @@ function Overview({
             <div className="donut-chart">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={categoryData} dataKey="amount" nameKey="name" innerRadius={56} outerRadius={76} paddingAngle={3} stroke="none" cornerRadius={4}>
-                    {categoryData.map((category) => <Cell key={category.name} fill={category.color} />)}
+                  <Pie data={displayedCategories} dataKey="amount" nameKey="name" innerRadius={56} outerRadius={76} paddingAngle={3} stroke="none" cornerRadius={4}>
+                    {displayedCategories.map((category) => <Cell key={category.name} fill={category.color} />)}
                   </Pie>
                   <Tooltip formatter={(value) => money(Number(value))} contentStyle={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, color: "var(--text)" }} />
                 </PieChart>
               </ResponsiveContainer>
-              <div className="donut-total"><strong>{money(44520)}</strong><span>spent</span></div>
+              <div className="donut-total">              <strong>{money(displayedCategories.reduce((total, category) => total + category.amount, 0))}</strong><span>spent</span></div>
             </div>
             <div className="category-list">
-              {categoryData.map((category) => <div className="category-row" key={category.name}><span><i style={{ backgroundColor: category.color }} />{category.name}</span><strong>{money(category.amount)}</strong></div>)}
+              {displayedCategories.map((category) => <div className="category-row" key={category.name}><span><i style={{ backgroundColor: category.color }} />{category.name}</span><strong>{money(category.amount)}</strong></div>)}
             </div>
           </div>
           <button className="text-button category-link" onClick={() => onNavigate("Transactions")}>Explore spending <ArrowRight size={14} /></button>
@@ -467,8 +615,13 @@ export default function Home() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [accountDialogOpen, setAccountDialogOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [transactions, setTransactions] = useState(transactionsSeed);
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const [liveOverview, setLiveOverview] = useState<LiveOverview | null>(null);
+  const [liveSafeToSpend, setLiveSafeToSpend] = useState<number>();
+  const [apiNotice, setApiNotice] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -484,6 +637,25 @@ export default function Home() {
     }
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/session", { cache: "no-store" })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then(async (data) => {
+        if (!active || !data?.user) return;
+        const accountData = await fetchAccountData();
+        if (!active) return;
+        setUser(data.user as SessionUser);
+        setTransactions(accountData.transactions);
+        setLiveOverview(accountData.overview);
+        setLiveSafeToSpend(accountData.safeToSpend);
+      })
+      .catch(() => {
+        if (active) setApiNotice("Unable to load your account data. Check your connection and try again.");
+      });
+    return () => { active = false; };
   }, []);
 
   const filteredTransactions = useMemo(
@@ -502,9 +674,50 @@ export default function Home() {
     window.dispatchEvent(new Event("paisapilot-theme-change"));
   }
 
-  function saveTransaction(transaction: Transaction) {
-    setTransactions((current) => [transaction, ...current]);
+  async function saveTransaction(transaction: Transaction) {
+    if (user) {
+      const response = await fetch("/api/transactions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: transaction.name,
+          category: transaction.category,
+          type: transaction.amount > 0 ? "INCOME" : "EXPENSE",
+          amount: Math.abs(transaction.amount).toFixed(2),
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Unable to save the transaction.");
+      const created = mapApiTransaction(data.transaction);
+      setTransactions((current) => [created, ...current]);
+      setApiNotice("");
+    } else {
+      setTransactions((current) => [transaction, ...current]);
+    }
     setDialogOpen(false);
+  }
+
+  async function signIn(userData: SessionUser) {
+    const accountData = await fetchAccountData();
+    setUser(userData);
+    setTransactions(accountData.transactions);
+    setLiveOverview(accountData.overview);
+    setLiveSafeToSpend(accountData.safeToSpend);
+    setApiNotice("");
+    setAccountDialogOpen(false);
+  }
+
+  async function signOut() {
+    const response = await fetch("/api/auth/logout", { method: "POST" });
+    if (!response.ok) {
+      setApiNotice("Unable to sign out. Please try again.");
+      return;
+    }
+    setUser(null);
+    setLiveOverview(null);
+    setLiveSafeToSpend(undefined);
+    setTransactions(transactionsSeed);
+    setApiNotice("");
   }
 
   const pageTitle = activeSection === "Overview" ? "Overview" : activeSection;
@@ -539,12 +752,16 @@ export default function Home() {
           <div className="top-actions">
             <label className="search-field"><Search size={16} /><input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && search.trim()) navigate("Transactions", true); }} placeholder="Search anything" aria-label="Search transactions" /><kbd>⌘ K</kbd></label>
             <button className="icon-button notification-button" aria-label="View upcoming bills" onClick={() => navigate("Bills & Subscriptions")}><Bell size={18} /><i /></button>
-            <span className="top-avatar">AS</span>
+            {user
+              ? <button className="account-action" onClick={signOut}>Sign out</button>
+              : <button className="account-action" onClick={() => setAccountDialogOpen(true)}>Sign in</button>}
+            <span className="top-avatar" title={user?.name ?? "Demo account"}>{(user?.name ?? "AS").split(" ").map((part) => part[0]).slice(0, 2).join("")}</span>
           </div>
         </header>
 
         <div className="workspace-content">
-          {activeSection === "Overview" ? <Overview transactions={transactions} onNavigate={navigate} onAddTransaction={() => setDialogOpen(true)} /> : null}
+          {apiNotice ? <p className="api-notice" role="status">{apiNotice}</p> : null}
+          {activeSection === "Overview" ? <Overview transactions={transactions} onNavigate={navigate} onAddTransaction={() => setDialogOpen(true)} liveData={liveOverview} safeToSpend={liveSafeToSpend} userName={user?.name.split(" ")[0]} /> : null}
           {activeSection === "Transactions" ? <>
             <div className="page-heading"><div><p className="eyebrow">EVERY LITTLE THING, IN ONE PLACE</p><h1>Transactions</h1><p className="page-subtitle">Your money, moving. Search and make sense of it all.</p></div><button className="primary-button" onClick={() => setDialogOpen(true)}><Plus size={16} /> Add transaction</button></div>
             <section className="panel full-transactions"><div className="panel-heading"><div><h2>June activity</h2><p>{filteredTransactions.length} transactions · Updated just now</p></div><span className="period-label"><CalendarDays size={14} /> This month</span></div><TransactionRows rows={filteredTransactions} /></section>
@@ -555,6 +772,7 @@ export default function Home() {
         </div>
       </section>
       {dialogOpen ? <NewTransactionDialog onClose={() => setDialogOpen(false)} onSave={saveTransaction} /> : null}
+      {accountDialogOpen ? <AccountAccessDialog onClose={() => setAccountDialogOpen(false)} onAuthenticated={signIn} /> : null}
       <button className="mobile-theme-button icon-button" aria-label="Toggle theme" onClick={toggleTheme}>{darkMode ? <Sun size={17} /> : <Moon size={17} />}</button>
     </main>
   );

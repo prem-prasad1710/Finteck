@@ -3,8 +3,6 @@ import { currentUser } from "@/lib/server/auth";
 import { getDatabase } from "@/lib/server/db";
 import { errorResponse, readJson, serverError } from "@/lib/server/http";
 
-export const runtime = "nodejs";
-
 const money = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/);
 const profileSchema = z.object({
   monthlyIncome: money.optional(),

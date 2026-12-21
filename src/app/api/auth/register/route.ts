@@ -5,8 +5,6 @@ import { getDatabase } from "@/lib/server/db";
 import { errorResponse, readJson, serverError } from "@/lib/server/http";
 import { hashPassword } from "@/lib/server/password";
 
-export const runtime = "nodejs";
-
 const registrationSchema = z.object({
   name: z.string().trim().min(1).max(80),
   email: z.string().trim().email().max(254),

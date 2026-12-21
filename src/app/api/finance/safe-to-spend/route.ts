@@ -4,8 +4,6 @@ import { calculateSafeToSpend } from "@/lib/finance/safe-to-spend";
 import { getDatabase } from "@/lib/server/db";
 import { errorResponse, serverError } from "@/lib/server/http";
 
-export const runtime = "nodejs";
-
 function daysUntilPayday(paydayDay: number) {
   const today = new Date();
   const year = today.getUTCFullYear();
@@ -34,6 +32,9 @@ export async function GET() {
       WHERE user_id = ${user.id}
     `;
     if (!profile) return errorResponse("Set up your financial profile before using this calculation.", 409);
+    if (parseMoneyToMinorUnits(profile.monthlyIncome) <= 0n) {
+      return errorResponse("Add your monthly income in Settings before calculating this amount.", 409);
+    }
 
     const [spent] = await sql`
       SELECT COALESCE(SUM(amount), 0)::text AS amount

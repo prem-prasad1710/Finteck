@@ -3,8 +3,6 @@ import { formatMinorUnits, parseMoneyToMinorUnits } from "@/lib/finance/money";
 import { getDatabase } from "@/lib/server/db";
 import { errorResponse, serverError } from "@/lib/server/http";
 
-export const runtime = "nodejs";
-
 export async function GET() {
   const user = await currentUser();
   if (!user) return errorResponse("Sign in to access your financial overview.", 401);

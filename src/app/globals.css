@@ -290,6 +290,14 @@ h1 { color: var(--text); font-family: var(--font-display); font-size: 27px; font
 .settings-options strong { color: var(--text); font-size: 10.5px; font-weight: 550; }
 .settings-options small { color: var(--text-muted); font-size: 9.5px; }
 .setting-status { align-items: center; color: var(--accent); display: flex; font-size: 9px; gap: 4px; }
+.financial-profile-form { border-top: 1px solid var(--border); margin-top: 17px; padding-top: 16px; }
+.profile-form-heading { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.profile-form-heading strong { color: var(--text); font-size: 11px; font-weight: 600; }
+.profile-form-heading small { color: var(--text-muted); font-size: 9px; }
+.profile-form-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 12px; }
+.profile-form-grid label { color: var(--text-soft); display: flex; flex-direction: column; font-size: 9px; gap: 5px; }
+.profile-form-grid input { background: var(--background); border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); height: 32px; min-width: 0; padding: 0 8px; }
+.profile-saved { color: var(--accent); font-size: 10px; margin: 0 0 10px; }
 
 .coach-topline { align-items: center; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; margin: -31px -38px 0; padding: 12px 38px; }
 .coach-status { align-items: center; color: var(--text-faint); display: flex; font-size: 9px; font-weight: 600; gap: 7px; letter-spacing: .55px; }

@@ -3,8 +3,6 @@ import { currentUser } from "@/lib/server/auth";
 import { getDatabase } from "@/lib/server/db";
 import { errorResponse, readJson, serverError } from "@/lib/server/http";
 
-export const runtime = "nodejs";
-
 const categories = [
   "Housing", "Groceries", "Food", "Transport", "Shopping", "Healthcare",
   "Entertainment", "Education", "EMI", "Utilities", "Travel", "Salary", "Other",

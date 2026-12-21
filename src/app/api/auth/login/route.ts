@@ -5,8 +5,6 @@ import { getDatabase } from "@/lib/server/db";
 import { errorResponse, readJson, serverError } from "@/lib/server/http";
 import { verifyPassword } from "@/lib/server/password";
 
-export const runtime = "nodejs";
-
 const loginSchema = z.object({
   email: z.string().trim().email().max(254),
   password: z.string().min(1).max(128),

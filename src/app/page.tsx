@@ -79,6 +79,22 @@ type LiveOverview = {
   categories: { category: string; amount: string }[];
   cashFlow: { month: string; income: string; expenses: string }[];
 };
+type LiveSafeToSpend = {
+  monthlyBudget: string;
+  safeToSpend: string;
+  dailyAllowance: string;
+  weeklyAllowance: string;
+  daysUntilPayday: number;
+};
+type FinancialProfile = {
+  monthlyIncome: string;
+  currentBalance: string;
+  fixedObligations: string;
+  essentialExpenses: string;
+  savingsCommitment: string;
+  plannedExpenses: string;
+  paydayDay: number;
+};
 
 const navigation: { label: string; icon: LucideIcon }[][] = [
   [
@@ -162,7 +178,7 @@ async function fetchAccountData() {
   return {
     transactions: transactionsData.transactions.map(mapApiTransaction) as Transaction[],
     overview: overviewData as LiveOverview,
-    safeToSpend: safeData ? Number(safeData.safeToSpend) : undefined,
+    safeToSpend: safeData as LiveSafeToSpend | null,
   };
 }
 
@@ -371,7 +387,6 @@ function Overview({
     amount: Number(category.amount),
     color: categoryColors[index % categoryColors.length],
   }));
-  const displayedCategories = liveCategories?.length ? liveCategories : categoryData;
   const displayedCashFlow = liveData
     ? liveData.cashFlow.map((month) => ({
         month: month.month,
@@ -382,6 +397,8 @@ function Overview({
   const monthlyIncome = liveData ? Number(liveData.income) : 85000;
   const monthlyExpenses = liveData ? Number(liveData.expenses) : 50320;
   const monthlySavings = liveData ? Number(liveData.savings) : 21400;
+  const availableToSpend = safeToSpend ?? (liveData ? undefined : 14280);
+  const displayedCategories = liveData ? liveCategories ?? [] : categoryData;
 
   return (
     <>
@@ -398,12 +415,12 @@ function Overview({
         <article className="summary-card">
           <div className="summary-label">Monthly income <span className="summary-icon income"><ArrowDownRight size={16} /></span></div>
           <strong>{money(monthlyIncome)}</strong>
-          <p><span className="trend-up"><ArrowUpRight size={13} /> {liveData ? "INR" : "8.2%"}</span> <span>{liveData ? "this month" : "vs. last month"}</span></p>
+          <p><span className="trend-up"><ArrowUpRight size={13} /> {liveData ? "Recorded" : "8.2%"}</span> <span>{liveData ? "this month" : "vs. last month"}</span></p>
         </article>
         <article className="summary-card">
           <div className="summary-label">Total expenses <span className="summary-icon expenses"><ArrowUpRight size={16} /></span></div>
           <strong>{money(monthlyExpenses)}</strong>
-          <p><span className="trend-down"><ArrowDownRight size={13} /> {liveData ? "INR" : "3.4%"}</span> <span>{liveData ? "this month" : "vs. last month"}</span></p>
+          <p><span className="trend-down"><ArrowDownRight size={13} /> {liveData ? "Recorded" : "3.4%"}</span> <span>{liveData ? "this month" : "vs. last month"}</span></p>
         </article>
         <article className="summary-card">
           <div className="summary-label">Saved this month <span className="summary-icon saved"><Target size={15} /></span></div>
@@ -412,8 +429,8 @@ function Overview({
         </article>
         <article className="summary-card available-card">
           <div className="summary-label">Available to spend <span className="summary-icon available"><Wallet size={15} /></span></div>
-          <strong>{money(safeToSpend ?? 14280)}</strong>
-          <p><span>{liveData ? "Calculated from your plan" : "Safe for the rest of June"}</span></p>
+          <strong>{availableToSpend === undefined ? "Set up plan" : money(availableToSpend)}</strong>
+          <p><span>{availableToSpend === undefined ? "Add income in Settings" : liveData ? "Calculated from your plan" : "Safe for the rest of June"}</span></p>
         </article>
       </section>
 
@@ -517,17 +534,100 @@ const sectionCopy: Record<Exclude<Section, "Overview" | "Transactions" | "AI Mon
   Settings: { intro: "Make PaisaPilot feel like yours. Your data stays yours, too.", stats: [{ label: "Currency", value: "INR · ₹", note: "Indian Rupee" }, { label: "Payday", value: "1st of month", note: "Remind me 3 days before" }, { label: "Privacy", value: "Your control", note: "No bank data connected" }], items: ["Appearance · light or dark theme", "Notifications · upcoming bills", "Privacy · export or remove your data"] },
 };
 
+function FinancialProfileForm({
+  onSave,
+}: {
+  onSave: (profile: FinancialProfile) => Promise<void>;
+}) {
+  const [profile, setProfile] = useState<FinancialProfile>({
+    monthlyIncome: "0.00",
+    currentBalance: "0.00",
+    fixedObligations: "0.00",
+    essentialExpenses: "0.00",
+    savingsCommitment: "0.00",
+    plannedExpenses: "0.00",
+    paydayDay: 1,
+  });
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/finance/profile", { cache: "no-store" })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((data) => {
+        if (active && data?.profile) setProfile(data.profile as FinancialProfile);
+      })
+      .catch(() => {
+        if (active) setError("Unable to load your financial plan.");
+      });
+    return () => { active = false; };
+  }, []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setSaved(false);
+    try {
+      await onSave(profile);
+      setSaved(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to update your financial plan.");
+    }
+  }
+
+  function update(field: keyof FinancialProfile, value: string) {
+    setProfile((current) => ({ ...current, [field]: field === "paydayDay" ? Number(value) : value }));
+  }
+
+  return (
+    <form className="financial-profile-form" onSubmit={submit}>
+      <div className="profile-form-heading"><strong>Your monthly plan</strong><small>These amounts power your Safe to Spend estimate.</small></div>
+      <div className="profile-form-grid">
+        <label>Monthly income<input aria-label="Monthly income" type="number" min="0" max="999999999999.99" step="0.01" value={profile.monthlyIncome} onChange={(event) => update("monthlyIncome", event.target.value)} required /></label>
+        <label>Fixed obligations<input aria-label="Fixed obligations" type="number" min="0" step="0.01" value={profile.fixedObligations} onChange={(event) => update("fixedObligations", event.target.value)} required /></label>
+        <label>Essentials<input aria-label="Essential expenses" type="number" min="0" step="0.01" value={profile.essentialExpenses} onChange={(event) => update("essentialExpenses", event.target.value)} required /></label>
+        <label>Savings commitment<input aria-label="Savings commitment" type="number" min="0" step="0.01" value={profile.savingsCommitment} onChange={(event) => update("savingsCommitment", event.target.value)} required /></label>
+        <label>Other planned expenses<input aria-label="Other planned expenses" type="number" min="0" step="0.01" value={profile.plannedExpenses} onChange={(event) => update("plannedExpenses", event.target.value)} required /></label>
+        <label>Payday (day of month)<input aria-label="Payday day of month" type="number" min="1" max="28" step="1" value={profile.paydayDay} onChange={(event) => update("paydayDay", event.target.value)} required /></label>
+      </div>
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {saved ? <p className="profile-saved" role="status">Your monthly plan is saved.</p> : null}
+      <button className="primary-button" type="submit">Save financial plan</button>
+    </form>
+  );
+}
+
 function Workspace({
   section,
   onToggleTheme,
+  isSignedIn,
+  safeToSpend,
+  onSaveProfile,
 }: {
   section: Exclude<Section, "Overview" | "Transactions" | "AI Money Coach">;
   onToggleTheme: () => void;
+  isSignedIn: boolean;
+  safeToSpend: LiveSafeToSpend | null;
+  onSaveProfile: (profile: FinancialProfile) => Promise<void>;
 }) {
   const [scenarioAmount, setScenarioAmount] = useState(80000);
   const [scenarioType, setScenarioType] = useState("Buy a phone");
   const details = sectionCopy[section];
   const costPerMonth = Math.ceil(scenarioAmount / 12);
+  const workspaceStats = section === "Safe to Spend" && isSignedIn
+    ? safeToSpend
+      ? [
+          { label: "Safe to spend", value: money(Number(safeToSpend.safeToSpend)), note: `For the next ${safeToSpend.daysUntilPayday} days` },
+          { label: "Daily guide", value: money(Number(safeToSpend.dailyAllowance)), note: "Until your next payday" },
+          { label: "Monthly discretionary", value: money(Number(safeToSpend.monthlyBudget)), note: "After your commitments" },
+        ]
+      : [
+          { label: "Safe to spend", value: "Set up plan", note: "Add your income and commitments in Settings" },
+          { label: "Daily guide", value: "—", note: "Available after setup" },
+          { label: "Monthly discretionary", value: "—", note: "Available after setup" },
+        ]
+    : details.stats;
 
   return (
     <>
@@ -536,7 +636,7 @@ function Workspace({
         {section === "Future Simulator" ? <span className="local-only-badge"><ShieldCheck size={14} /> Private simulation</span> : null}
       </div>
       <div className="workspace-stats">
-        {details.stats.map((stat) => <article className="summary-card" key={stat.label}><span className="summary-label">{stat.label}</span><strong>{stat.value}</strong><p>{stat.note}</p></article>)}
+        {workspaceStats.map((stat) => <article className="summary-card" key={stat.label}><span className="summary-label">{stat.label}</span><strong>{stat.value}</strong><p>{stat.note}</p></article>)}
       </div>
       <div className="workspace-grid">
         <section className="panel workspace-main">
@@ -549,11 +649,16 @@ function Workspace({
               <div className="scenario-bars"><span>Monthly income <b>₹85,000</b><i><em style={{ width: "85%" }} /></i></span><span>Scenario cost per month <b>{money(costPerMonth)}</b><i><em className="scenario-bar-alt" style={{ width: `${Math.min(100, (costPerMonth / 85000) * 100)}%` }} /></i></span></div>
             </div>
           ) : section === "Settings" ? (
+            <>
             <div className="settings-options">
               <div><span><strong>Appearance</strong><small>Choose a comfortable theme</small></span><button className="select-button" onClick={onToggleTheme}><Moon size={14} /> Toggle theme</button></div>
               <div><span><strong>Currency</strong><small>Indian Rupee · ₹</small></span><span className="setting-status"><Check size={14} /> Active</span></div>
-              <div><span><strong>Connected accounts</strong><small>No bank accounts connected</small></span><span className="setting-status">Private</span></div>
+              <div><span><strong>Connected accounts</strong><small>No bank data connected</small></span><span className="setting-status">Private</span></div>
             </div>
+            {isSignedIn
+              ? <FinancialProfileForm onSave={onSaveProfile} />
+              : <p className="data-note">Sign in to save a financial plan and use personalized calculations.</p>}
+            </>
           ) : (
             <div className="detail-list">{details.items.map((item, index) => <div key={item}><span className={`detail-icon detail-${index}`}><Check size={15} /></span><span>{item}</span><ChevronRight size={16} /></div>)}</div>
           )}
@@ -620,7 +725,7 @@ export default function Home() {
   const [transactions, setTransactions] = useState(transactionsSeed);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [liveOverview, setLiveOverview] = useState<LiveOverview | null>(null);
-  const [liveSafeToSpend, setLiveSafeToSpend] = useState<number>();
+  const [liveSafeToSpend, setLiveSafeToSpend] = useState<LiveSafeToSpend | null>(null);
   const [apiNotice, setApiNotice] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -707,6 +812,22 @@ export default function Home() {
     setAccountDialogOpen(false);
   }
 
+  async function saveFinancialProfile(profile: FinancialProfile) {
+    const response = await fetch("/api/finance/profile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(profile),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error ?? "Unable to update your financial plan.");
+
+    const safeResponse = await fetch("/api/finance/safe-to-spend", { cache: "no-store" });
+    if (!safeResponse.ok) throw new Error("Your plan was saved, but the Safe to Spend estimate could not be calculated.");
+    const safeData = await safeResponse.json();
+    setLiveSafeToSpend(safeData as LiveSafeToSpend);
+    setApiNotice("");
+  }
+
   async function signOut() {
     const response = await fetch("/api/auth/logout", { method: "POST" });
     if (!response.ok) {
@@ -715,7 +836,7 @@ export default function Home() {
     }
     setUser(null);
     setLiveOverview(null);
-    setLiveSafeToSpend(undefined);
+    setLiveSafeToSpend(null);
     setTransactions(transactionsSeed);
     setApiNotice("");
   }
@@ -761,13 +882,13 @@ export default function Home() {
 
         <div className="workspace-content">
           {apiNotice ? <p className="api-notice" role="status">{apiNotice}</p> : null}
-          {activeSection === "Overview" ? <Overview transactions={transactions} onNavigate={navigate} onAddTransaction={() => setDialogOpen(true)} liveData={liveOverview} safeToSpend={liveSafeToSpend} userName={user?.name.split(" ")[0]} /> : null}
+          {activeSection === "Overview" ? <Overview transactions={transactions} onNavigate={navigate} onAddTransaction={() => setDialogOpen(true)} liveData={liveOverview} safeToSpend={liveSafeToSpend ? Number(liveSafeToSpend.safeToSpend) : undefined} userName={user?.name.split(" ")[0]} /> : null}
           {activeSection === "Transactions" ? <>
             <div className="page-heading"><div><p className="eyebrow">EVERY LITTLE THING, IN ONE PLACE</p><h1>Transactions</h1><p className="page-subtitle">Your money, moving. Search and make sense of it all.</p></div><button className="primary-button" onClick={() => setDialogOpen(true)}><Plus size={16} /> Add transaction</button></div>
             <section className="panel full-transactions"><div className="panel-heading"><div><h2>June activity</h2><p>{filteredTransactions.length} transactions · Updated just now</p></div><span className="period-label"><CalendarDays size={14} /> This month</span></div><TransactionRows rows={filteredTransactions} /></section>
           </> : null}
           {activeSection === "AI Money Coach" ? <Coach /> : null}
-          {activeSection !== "Overview" && activeSection !== "Transactions" && activeSection !== "AI Money Coach" ? <Workspace section={activeSection} onToggleTheme={toggleTheme} /> : null}
+          {activeSection !== "Overview" && activeSection !== "Transactions" && activeSection !== "AI Money Coach" ? <Workspace section={activeSection} onToggleTheme={toggleTheme} isSignedIn={Boolean(user)} safeToSpend={liveSafeToSpend} onSaveProfile={saveFinancialProfile} /> : null}
           <footer className="workspace-footer"><span>Made for your money, not the other way around.</span><span><ShieldCheck size={13} /> Your finances stay private</span></footer>
         </div>
       </section>

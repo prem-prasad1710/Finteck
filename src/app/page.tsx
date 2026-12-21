@@ -216,6 +216,24 @@ function getServerThemeSnapshot() {
   return false;
 }
 
+function subscribeToToday(onStoreChange: () => void) {
+  const intervalId = window.setInterval(onStoreChange, 60_000);
+  return () => window.clearInterval(intervalId);
+}
+
+function getTodayLabel() {
+  return new Date().toLocaleDateString("en-IN", {
+    weekday: "long",
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  }).toUpperCase();
+}
+
+function getServerTodayLabel() {
+  return "YOUR FINANCIAL OVERVIEW";
+}
+
 const money = (amount: number) =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
@@ -399,12 +417,13 @@ function Overview({
   const monthlySavings = liveData ? Number(liveData.savings) : 21400;
   const availableToSpend = safeToSpend ?? (liveData ? undefined : 14280);
   const displayedCategories = liveData ? liveCategories ?? [] : categoryData;
+  const todayLabel = useSyncExternalStore(subscribeToToday, getTodayLabel, getServerTodayLabel);
 
   return (
     <>
       <div className="page-heading overview-heading">
         <div>
-          <p className="eyebrow">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "2-digit", month: "long", year: "numeric" }).toUpperCase()}</p>
+          <p className="eyebrow">{todayLabel || "YOUR FINANCIAL OVERVIEW"}</p>
           <h1>Good morning, {userName ?? "Aditi"} <span className="wave">✳</span></h1>
           <p className="page-subtitle">{liveData ? "Your account activity, updated from your saved transactions." : "Here's where your money stands today."}</p>
         </div>

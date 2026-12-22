@@ -30,7 +30,7 @@ export async function GET() {
       FROM transactions
       WHERE user_id = ${user.id}
       ORDER BY occurred_at DESC, created_at DESC
-      LIMIT 500
+      LIMIT 5000
     `;
     return Response.json({ transactions });
   } catch (error) {

@@ -1,9 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { CalendarDays, Check, ChevronRight, Download, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { calculateDebtPayoff, calculateGoalPlan, calculateMonthlyPayment } from "@/lib/finance/projections";
-import { formatMinorUnits, parseMoneyToMinorUnits } from "@/lib/finance/money";
+import {
+  formatMinorUnits,
+  parseMoneyToMinorUnits,
+  parsePercentageToTenThousandths,
+} from "@/lib/finance/money";
 
 type Section =
   | "My Money" | "Safe to Spend" | "Financial Forecast" | "Future Simulator"
@@ -81,17 +85,19 @@ export function ProductWorkspace({
   const [goal, setGoal] = useState({ name: "", targetAmount: "", savedAmount: "0", targetDate: "", monthlyContribution: "0" });
   const [bill, setBill] = useState({ name: "", category: "Utilities", amount: "", dueDay: "1" });
   const [loan, setLoan] = useState({ name: "", outstandingPrincipal: "", annualInterestRate: "12", monthlyPayment: "", nextDueDate: "" });
+  const [repaymentStrategy, setRepaymentStrategy] = useState<"snowball" | "avalanche">("avalanche");
+  const [extraDebtPayment, setExtraDebtPayment] = useState("0");
 
-  async function load() {
+  const load = useCallback(async (signal?: AbortSignal) => {
     if (!signedIn) return;
-    setError("");
     try {
       const requests: Promise<Response>[] = [];
-      if (resource) requests.push(fetch(`/api/finance/${resource}`, { cache: "no-store" }));
-      if (section === "My Money" || section === "Settings") requests.push(fetch("/api/finance/profile", { cache: "no-store" }));
-      if (section === "Financial Forecast") requests.push(fetch("/api/finance/forecast", { cache: "no-store" }));
-      if (section === "Reports" || section === "Financial Insights") requests.push(fetch("/api/finance/overview", { cache: "no-store" }));
+      if (resource) requests.push(fetch(`/api/finance/${resource}`, { cache: "no-store", signal }));
+      if (section === "My Money" || section === "Settings") requests.push(fetch("/api/finance/profile", { cache: "no-store", signal }));
+      if (section === "Financial Forecast") requests.push(fetch("/api/finance/forecast", { cache: "no-store", signal }));
+      if (section === "Reports" || section === "Financial Insights") requests.push(fetch("/api/finance/overview", { cache: "no-store", signal }));
       const responses = await Promise.all(requests);
+      setError("");
       for (const response of responses) {
         const data = await response.json();
         if (!response.ok) {
@@ -107,14 +113,16 @@ export function ProductWorkspace({
         else if (response.url.includes("/finance/overview")) setIncomeAndSpend(data);
       }
     } catch (reason) {
+      if (reason instanceof DOMException && reason.name === "AbortError") return;
       setError(reason instanceof Error ? reason.message : "Unable to load your financial information.");
     }
-  }
+  }, [resource, section, signedIn]);
 
   useEffect(() => {
-    setRecords([]);
-    void load();
-  }, [section, signedIn]);
+    const controller = new AbortController();
+    void Promise.resolve().then(() => load(controller.signal));
+    return () => controller.abort();
+  }, [load]);
 
   async function saveRecord(event: FormEvent<HTMLFormElement>, body: object) {
     event.preventDefault();
@@ -171,7 +179,7 @@ export function ProductWorkspace({
       if (upfront > purchase) return { error: "Upfront payment cannot exceed the purchase amount." };
       const monthly = calculateMonthlyPayment({
         principalPaise: purchase - upfront,
-        annualRateTenThousandths: BigInt(Math.round(Number(scenario.annualInterestRate) * 10_000)),
+        annualRateTenThousandths: parsePercentageToTenThousandths(scenario.annualInterestRate),
         termMonths: scenario.termMonths,
       });
       return { monthly: formatMinorUnits(monthly), total: formatMinorUnits(monthly * BigInt(scenario.termMonths) + upfront) };
@@ -179,6 +187,23 @@ export function ProductWorkspace({
       return { error: "Enter a valid purchase and upfront amount." };
     }
   }, [scenario]);
+  const extraDebtPaymentPaise = useMemo(() => {
+    try {
+      return parseMoneyToMinorUnits(extraDebtPayment || "0");
+    } catch {
+      return null;
+    }
+  }, [extraDebtPayment]);
+  const monthlyBillTotal = useMemo(() => {
+    try {
+      return records.filter((record) => record.active).reduce(
+        (total, record) => total + parseMoneyToMinorUnits(String(record.amount)),
+        0n,
+      );
+    } catch {
+      return null;
+    }
+  }, [records]);
 
   const headingCopy: Record<Section, string> = {
     "My Money": "A clear view of your saved financial profile and current month.",
@@ -233,7 +258,7 @@ export function ProductWorkspace({
           </> : null}
 
           {section === "Bills & Subscriptions" ? <>
-            <section className="panel"><div className="panel-heading"><div><h2>Add a recurring payment</h2><p>Track a due date; payments are never initiated by PaisaPilot.</p></div></div>
+            <section className="panel"><div className="panel-heading"><div><h2>Recurring payment plan</h2><p>Estimated monthly total: {monthlyBillTotal === null ? "Check amount values" : formatMoney(formatMinorUnits(monthlyBillTotal))} · payments are never initiated by PaisaPilot.</p></div></div>
               <form className="record-form" onSubmit={(event) => saveRecord(event, { ...bill, amount: bill.amount, dueDay: Number(bill.dueDay), active: true })}>
                 <label>Payment name<input required maxLength={120} value={bill.name} onChange={(event) => setBill({ ...bill, name: event.target.value })} /></label>
                 <label>Category<select value={bill.category} onChange={(event) => setBill({ ...bill, category: event.target.value })}>{["Housing", "Utilities", "EMI", "Entertainment", "Education", "Healthcare", "Other"].map((item) => <option key={item}>{item}</option>)}</select></label>
@@ -243,12 +268,16 @@ export function ProductWorkspace({
               </form>
             </section>
             <div className="record-list">{records.map((record) => <article className="panel record-card" key={record.id}>
-              <div className="record-heading"><div><h2>{record.name}</h2><p>{record.category} · Due day {record.dueDay}</p></div><strong>{formatMoney(String(record.amount))}</strong></div>
-              <div className="record-actions"><button className="secondary-button" onClick={() => void updateRecord(record.id, { active: !record.active }).catch((reason) => setError(reason.message))}>{record.active ? "Pause reminder" : "Resume reminder"}</button><button className="icon-button danger-action" aria-label={`Delete ${record.name}`} onClick={() => void removeRecord(record.id)}><Trash2 size={16} /></button></div>
+              <div className="record-heading"><div><h2>{record.name}</h2><p>{String(record.category)} · Due day {String(record.dueDay)}</p></div><strong>{formatMoney(String(record.amount))}</strong></div>
+              <div className="record-actions"><button className="secondary-button" onClick={() => void updateRecord(record.id, { active: !record.active }).catch((reason) => setError(reason.message))}>{record.active ? "Pause tracking" : "Resume tracking"}</button><button className="icon-button danger-action" aria-label={`Delete ${record.name}`} onClick={() => void removeRecord(record.id)}><Trash2 size={16} /></button></div>
             </article>)}</div>
           </> : null}
 
           {section === "Debt Manager" ? <>
+            <section className="panel"><div className="panel-heading"><div><h2>Repayment planner</h2><p>Choose an order for extra payments; lender minimums remain unchanged.</p></div></div>
+              <div className="debt-planner-controls"><label>Strategy<select value={repaymentStrategy} onChange={(event) => setRepaymentStrategy(event.target.value as "snowball" | "avalanche")}><option value="avalanche">Avalanche · highest rate first</option><option value="snowball">Snowball · smallest balance first</option></select></label><label>Extra monthly amount (₹)<input type="number" min="0" step="0.01" value={extraDebtPayment} onChange={(event) => setExtraDebtPayment(event.target.value)} /></label></div>
+              {extraDebtPaymentPaise === null ? <p className="form-error">Enter an amount with at most two decimal places.</p> : null}
+            </section>
             <section className="panel"><div className="panel-heading"><div><h2>Add a debt</h2><p>Use your lender’s stated balance, rate, and monthly payment.</p></div></div>
               <form className="record-form" onSubmit={(event) => saveRecord(event, { ...loan, nextDueDate: loan.nextDueDate || null })}>
                 <label>Debt name<input required maxLength={120} value={loan.name} onChange={(event) => setLoan({ ...loan, name: event.target.value })} /></label>
@@ -259,17 +288,24 @@ export function ProductWorkspace({
                 <button className="primary-button" disabled={busy}><Plus size={15} /> Add debt</button>
               </form>
             </section>
-            <div className="record-list">{records.map((record) => {
+            <div className="record-list">{[...records].sort((left, right) => repaymentStrategy === "snowball"
+              ? parseMoneyToMinorUnits(String(left.outstandingPrincipal)) > parseMoneyToMinorUnits(String(right.outstandingPrincipal)) ? 1 : -1
+              : parsePercentageToTenThousandths(String(left.annualInterestRate)) < parsePercentageToTenThousandths(String(right.annualInterestRate)) ? 1 : -1,
+            ).map((record, priority) => {
+              const additionalPayment = priority === 0 ? extraDebtPaymentPaise ?? 0n : 0n;
               const plan = calculateDebtPayoff({
                 principalPaise: parseMoneyToMinorUnits(String(record.outstandingPrincipal)),
-                annualRateTenThousandths: BigInt(Math.round(Number(record.annualInterestRate) * 10_000)),
-                monthlyPaymentPaise: parseMoneyToMinorUnits(String(record.monthlyPayment)),
+                annualRateTenThousandths: parsePercentageToTenThousandths(String(record.annualInterestRate)),
+                monthlyPaymentPaise: parseMoneyToMinorUnits(String(record.monthlyPayment)) + additionalPayment,
               });
               return <article className="panel record-card" key={record.id}>
                 <div className="record-heading"><div><h2>{record.name}</h2><p>Balance {formatMoney(String(record.outstandingPrincipal))}</p></div><button className="icon-button danger-action" aria-label={`Delete ${record.name}`} onClick={() => void removeRecord(record.id)}><Trash2 size={16} /></button></div>
-                <div className="record-meta"><span>{record.annualInterestRate}% annual interest</span><span>{formatMoney(String(record.monthlyPayment))}/month</span></div>
+                <div className="record-meta"><span>Priority {priority + 1} · {String(record.annualInterestRate)}% annual interest</span><span>{formatMoney(String(record.monthlyPayment))}{additionalPayment ? ` + ${formatMoney(formatMinorUnits(additionalPayment))}` : ""}/month</span></div>
                 <p className="record-outcome">{plan.impossible ? "Payment does not cover the estimated interest. Review the lender statement." : `Estimated payoff in ${plan.months} months · ${formatMoney(plan.totalInterest ?? "0")} total interest`}</p>
-                <button className="text-button" onClick={() => void updateRecord(record.id, { monthlyPayment: String((Number(record.monthlyPayment) + 1000).toFixed(2)) }).catch((reason) => setError(reason.message))}>Add ₹1,000 monthly and recalculate <ChevronRight size={14} /></button>
+                <div className="inline-edit">
+                  <label>Balance<input aria-label={`Outstanding balance for ${record.name}`} type="number" min="0" step="0.01" defaultValue={String(record.outstandingPrincipal)} onBlur={(event) => { if (event.target.value !== record.outstandingPrincipal) void updateRecord(record.id, { outstandingPrincipal: event.target.value }).catch((reason) => setError(reason.message)); }} /></label>
+                  <label>Minimum payment<input aria-label={`Monthly payment for ${record.name}`} type="number" min="0" step="0.01" defaultValue={String(record.monthlyPayment)} onBlur={(event) => { if (event.target.value !== record.monthlyPayment) void updateRecord(record.id, { monthlyPayment: event.target.value }).catch((reason) => setError(reason.message)); }} /></label>
+                </div>
               </article>;
             })}</div>
           </> : null}
@@ -283,11 +319,11 @@ export function ProductWorkspace({
                 <label>Term (months)<input type="number" min="1" max="600" value={scenario.termMonths} onChange={(event) => setScenario({ ...scenario, termMonths: Number(event.target.value) })} /></label>
               </div>
               <div className="scenario-result"><div><strong>{simulation.error ?? `${formatMoney(simulation.monthly ?? "0")} / month`}</strong><p>Total estimated outlay: {formatMoney(simulation.total ?? "0")}. This estimate excludes fees and lender-specific rounding.</p></div></div>
-              <form onSubmit={(event) => saveRecord(event, { name: `Purchase · ${new Intl.NumberFormat("en-IN").format(Number(scenario.purchaseAmount))}`, inputs: { ...scenario, annualInterestRate: Number(scenario.annualInterestRate), purchaseAmount: scenario.purchaseAmount, upfrontPayment: scenario.upfrontPayment } })}><button className="primary-button" disabled={busy || Boolean(simulation.error)}><Plus size={15} /> Save scenario</button></form>
+              <form onSubmit={(event) => saveRecord(event, { name: `Purchase · ${new Intl.NumberFormat("en-IN").format(Number(scenario.purchaseAmount))}`, inputs: scenario })}><button className="primary-button" disabled={busy || Boolean(simulation.error)}><Plus size={15} /> Save scenario</button></form>
             </section>
             <div className="record-list">{records.map((record) => {
-              const inputs = record.inputs as typeof scenario;
-              return <article className="panel record-card" key={record.id}><div className="record-heading"><div><h2>{record.name}</h2><p>{inputs.termMonths} month term · {inputs.annualInterestRate}% annual</p></div><button className="icon-button danger-action" aria-label={`Delete ${record.name}`} onClick={() => void removeRecord(record.id)}><Trash2 size={16} /></button></div><p className="record-outcome">{formatMoney(inputs.purchaseAmount)} purchase · {formatMoney(calculateMonthlyPayment({ principalPaise: parseMoneyToMinorUnits(inputs.purchaseAmount) - parseMoneyToMinorUnits(inputs.upfrontPayment), annualRateTenThousandths: BigInt(Math.round(inputs.annualInterestRate * 10_000)), termMonths: inputs.termMonths }).toString())}/month</p></article>;
+              const inputs = record.inputs as { purchaseAmount: string; upfrontPayment: string; annualInterestRate: string; termMonths: number };
+              return <article className="panel record-card" key={record.id}><div className="record-heading"><div><h2>{record.name}</h2><p>{inputs.termMonths} month term · {inputs.annualInterestRate}% annual</p></div><button className="icon-button danger-action" aria-label={`Delete ${record.name}`} onClick={() => void removeRecord(record.id)}><Trash2 size={16} /></button></div><p className="record-outcome">{formatMoney(inputs.purchaseAmount)} purchase · {formatMoney(calculateMonthlyPayment({ principalPaise: parseMoneyToMinorUnits(inputs.purchaseAmount) - parseMoneyToMinorUnits(inputs.upfrontPayment), annualRateTenThousandths: parsePercentageToTenThousandths(inputs.annualInterestRate), termMonths: inputs.termMonths }).toString())}/month</p></article>;
             })}</div>
           </> : null}
 
@@ -297,7 +333,7 @@ export function ProductWorkspace({
             <p className="data-note">This budget is not an account balance. Unrecorded spending is excluded and can change what is safe to spend.</p>
           </section> : null}
           {section === "My Money" ? <section className="panel detail-panel"><h2>Saved financial profile</h2><div className="forecast-stats"><Stat label="Current balance" value={formatMoney(profile.currentBalance)} /><Stat label="Monthly income" value={formatMoney(profile.monthlyIncome)} /><Stat label="Fixed obligations" value={formatMoney(profile.fixedObligations)} /><Stat label="Essentials and savings" value={formatMoney((Number(profile.essentialExpenses) + Number(profile.savingsCommitment)).toFixed(2))} /></div><p className="data-note">Update these amounts in Settings. Transactions are based only on what you record; no bank is connected.</p></section> : null}
-          {section === "Reports" ? <section className="panel detail-panel"><h2>Recorded this month</h2><div className="forecast-stats"><Stat label="Income" value={formatMoney(incomeAndSpend?.income ?? 0)} /><Stat label="Expenses" value={formatMoney(incomeAndSpend?.expenses ?? 0)} /><Stat label="Net" value={formatMoney(incomeAndSpend?.savings ?? 0)} /></div><p className="data-note">Totals are from saved transactions for the current month only.</p><button className="secondary-button" onClick={() => window.location.assign("/api/account")}><Download size={15} /> Export all account data</button></section> : null}
+          {section === "Reports" ? <section className="panel detail-panel"><h2>Recorded this month</h2><div className="forecast-stats"><Stat label="Income" value={formatMoney(incomeAndSpend?.income ?? 0)} /><Stat label="Expenses" value={formatMoney(incomeAndSpend?.expenses ?? 0)} /><Stat label="Net" value={formatMoney(incomeAndSpend?.savings ?? 0)} /></div><p className="data-note">Totals are from saved transactions for the current month only.</p><a className="secondary-button" href="/api/account"><Download size={15} /> Export all account data</a></section> : null}
           {section === "Financial Insights" ? <section className="panel detail-panel"><h2>Expense categories this month</h2>{incomeAndSpend?.categories.length ? <div className="insight-category-list">{incomeAndSpend.categories.map((row) => <div key={row.category}><span>{row.category}</span><strong>{formatMoney(row.amount)}</strong></div>)}</div> : <p>No expenses have been recorded this month.</p>}<p className="data-note">Category totals are descriptive, not a comparison or recommendation. Add older transactions for richer trends.</p></section> : null}
           {section === "Settings" ? <SettingsPanel profile={profile} setProfile={setProfile} onSaveProfile={onSaveProfile} onToggleTheme={onToggleTheme} onSignIn={onSignIn} /> : null}
           {section === "Family Finance" ? <section className="panel detail-panel"><h2>Private by default</h2><p>Family workspaces and shared access are not enabled yet. Your individual records remain private, and this page does not imply that another person can see them.</p><p className="data-note">Do not add another person’s financial information to this personal account.</p></section> : null}
@@ -356,7 +392,7 @@ function SettingsPanel({
     <div className="settings-options"><div><span><strong>Appearance</strong><small>Toggle light or dark mode</small></span><button className="secondary-button" onClick={onToggleTheme}>Toggle theme</button></div>
       <div><span><strong>Currency</strong><small>Indian Rupee · Financial year April–March</small></span><span className="setting-status"><Check size={14} /> INR</span></div>
       <div><span><strong>Privacy</strong><small>No bank connection or payment execution</small></span><span className="setting-status">Private</span></div></div>
-    <div className="settings-account-actions"><button className="secondary-button" onClick={() => window.location.assign("/api/account")}><Download size={15} /> Download my data</button>
+    <div className="settings-account-actions"><a className="secondary-button" href="/api/account"><Download size={15} /> Download my data</a>
       <button className="secondary-button danger-action" onClick={async () => {
         if (!window.confirm("Permanently delete your account and its financial records? This cannot be undone.")) return;
         const response = await fetch("/api/account", { method: "DELETE" });

@@ -12,6 +12,7 @@ import {
   ChevronRight,
   CircleHelp,
   CreditCard,
+  Download,
   FileChartColumn,
   House,
   LayoutDashboard,
@@ -27,10 +28,12 @@ import {
   Sparkles,
   Sun,
   Target,
+  Upload,
   Wallet,
   X,
   type LucideIcon,
 } from "lucide-react";
+import { ProductWorkspace } from "@/app/product-workspace";
 import {
   Area,
   AreaChart,
@@ -66,7 +69,9 @@ type Transaction = {
   name: string;
   category: string;
   date: string;
+  occurredAt?: string;
   amount: number;
+  amountDecimal?: string;
   icon: LucideIcon;
   tone: string;
 };
@@ -86,6 +91,8 @@ type LiveSafeToSpend = {
   weeklyAllowance: string;
   daysUntilPayday: number;
 };
+type LiveBill = { id: string; name: string; category: string; amount: string; dueDay: number; active: boolean };
+type LiveGoal = { id: string; name: string; targetAmount: string; savedAmount: string; targetDate: string | null; monthlyContribution: string };
 type FinancialProfile = {
   monthlyIncome: string;
   currentBalance: string;
@@ -157,29 +164,70 @@ function mapApiTransaction(item: {
     name: item.name,
     category: item.category,
     date,
+    occurredAt: item.occurredAt,
     amount: Number(item.amount) * (item.type === "INCOME" ? 1 : -1),
+    amountDecimal: item.amount,
     icon: categoryIcons[item.category] ?? ReceiptText,
     tone: categoryIndex >= 0 ? categoryTones[categoryIndex] : "green",
   };
 }
 
 async function fetchAccountData() {
-  const [transactionsResponse, overviewResponse, safeToSpendResponse] = await Promise.all([
+  const [transactionsResponse, overviewResponse, safeToSpendResponse, billsResponse, goalsResponse] = await Promise.all([
     fetch("/api/transactions", { cache: "no-store" }),
     fetch("/api/finance/overview", { cache: "no-store" }),
     fetch("/api/finance/safe-to-spend", { cache: "no-store" }),
+    fetch("/api/finance/bills", { cache: "no-store" }),
+    fetch("/api/finance/goals", { cache: "no-store" }),
   ]);
-  if (!transactionsResponse.ok || !overviewResponse.ok) {
+  if (!transactionsResponse.ok || !overviewResponse.ok || !billsResponse.ok || !goalsResponse.ok) {
     throw new Error("Unable to load your financial information.");
   }
   const transactionsData = await transactionsResponse.json();
   const overviewData = await overviewResponse.json();
   const safeData = safeToSpendResponse.ok ? await safeToSpendResponse.json() : null;
+  const billsData = await billsResponse.json();
+  const goalsData = await goalsResponse.json();
   return {
     transactions: transactionsData.transactions.map(mapApiTransaction) as Transaction[],
     overview: overviewData as LiveOverview,
     safeToSpend: safeData as LiveSafeToSpend | null,
+    bills: billsData.records as LiveBill[],
+    goals: goalsData.records as LiveGoal[],
   };
+}
+
+function parseCsv(input: string) {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < input.length; index += 1) {
+    const character = input[index];
+    if (character === '"' && quoted && input[index + 1] === '"') {
+      cell += '"';
+      index += 1;
+    } else if (character === '"') {
+      quoted = !quoted;
+    } else if (character === "," && !quoted) {
+      row.push(cell);
+      cell = "";
+    } else if ((character === "\n" || character === "\r") && !quoted) {
+      if (character === "\r" && input[index + 1] === "\n") index += 1;
+      row.push(cell);
+      if (row.some((value) => value.trim())) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += character;
+    }
+  }
+  if (quoted) throw new Error("Unclosed quoted CSV field.");
+  if (cell || row.length) {
+    row.push(cell);
+    if (row.some((value) => value.trim())) rows.push(row);
+  }
+  return rows;
 }
 
 const cashFlowData = [
@@ -234,6 +282,32 @@ function getServerTodayLabel() {
   return "YOUR FINANCIAL OVERVIEW";
 }
 
+function getTodayDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getServerTodayDate() {
+  return "2000-01-01";
+}
+
+function nextBillDate(dueDay: number, todayIso: string) {
+  const [year, month, day] = todayIso.split("-").map(Number);
+  let targetMonth = month;
+  let targetYear = year;
+  const monthEnd = (targetYearValue: number, monthValue: number) =>
+    new Date(Date.UTC(targetYearValue, monthValue, 0)).getUTCDate();
+  let targetDay = Math.min(dueDay, monthEnd(targetYear, targetMonth));
+  if (targetDay < day) {
+    targetMonth += 1;
+    if (targetMonth > 12) {
+      targetMonth = 1;
+      targetYear += 1;
+    }
+    targetDay = Math.min(dueDay, monthEnd(targetYear, targetMonth));
+  }
+  return `${targetYear}-${String(targetMonth).padStart(2, "0")}-${String(targetDay).padStart(2, "0")}`;
+}
+
 const money = (amount: number) =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
@@ -251,7 +325,15 @@ function Logo() {
   );
 }
 
-function TransactionRows({ rows }: { rows: Transaction[] }) {
+function TransactionRows({
+  rows,
+  onEdit,
+  onDelete,
+}: {
+  rows: Transaction[];
+  onEdit?: (transaction: Transaction) => void;
+  onDelete?: (transaction: Transaction) => void;
+}) {
   if (!rows.length) {
     return <p className="empty-note">No transactions match your search.</p>;
   }
@@ -270,6 +352,10 @@ function TransactionRows({ rows }: { rows: Transaction[] }) {
             <strong className={transaction.amount > 0 ? "amount positive" : "amount"}>
               {transaction.amount > 0 ? "+" : "−"}{money(Math.abs(transaction.amount))}
             </strong>
+            {onEdit && onDelete ? <span className="transaction-actions">
+              <button className="text-button" onClick={() => onEdit(transaction)}>Edit</button>
+              <button className="text-button danger-action" onClick={() => onDelete(transaction)}>Delete</button>
+            </span> : null}
           </div>
         );
       })}
@@ -350,14 +436,16 @@ function NewTransactionDialog({
     const formData = new FormData(event.currentTarget);
     const amount = Number(formData.get("amount"));
     const name = String(formData.get("name")).trim();
-    if (!name || !Number.isSafeInteger(amount) || amount <= 0) return;
+    if (!name || !Number.isFinite(amount) || amount <= 0) return;
     const type = String(formData.get("type"));
     const category = type === "Income" ? "Salary" : String(formData.get("category"));
     void onSave({
       name,
       category,
       date: "Just now",
+      occurredAt: String(formData.get("occurredAt")),
       amount: type === "Income" ? amount : -amount,
+      amountDecimal: String(formData.get("amount")),
       icon: category === "Housing" ? House : ReceiptText,
       tone: category === "Food & drink" ? "peach" : "green",
     }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Unable to save the transaction."));
@@ -373,10 +461,11 @@ function NewTransactionDialog({
         <form className="transaction-form" onSubmit={submitTransaction}>
           <label>Description<input name="name" placeholder="e.g. Groceries" required /></label>
           <div className="form-grid">
-            <label>Amount<input name="amount" type="number" min="1" step="1" placeholder="0" required /></label>
+            <label>Amount<input name="amount" type="number" min="0.01" max="999999999999.99" step="0.01" placeholder="0.00" required /></label>
             <label>Type<select name="type"><option>Expense</option><option>Income</option></select></label>
           </div>
           <label>Category<select name="category"><option>Food</option><option>Groceries</option><option>Housing</option><option>Transport</option><option>Utilities</option><option>Shopping</option><option>Healthcare</option><option>Entertainment</option><option>Education</option><option>EMI</option><option>Travel</option><option>Other</option></select></label>
+          <label>Date<input name="occurredAt" type="date" defaultValue={new Date().toISOString().slice(0, 10)} required /></label>
           {error ? <p className="form-error" role="alert">{error}</p> : null}
           <button className="primary-button full-button" type="submit"><Plus size={16} /> Save transaction</button>
         </form>
@@ -385,11 +474,59 @@ function NewTransactionDialog({
   );
 }
 
+function EditTransactionDialog({
+  transaction,
+  onClose,
+  onSave,
+}: {
+  transaction: Transaction;
+  onClose: () => void;
+  onSave: (transaction: Transaction, values: { name: string; category: string; type: "INCOME" | "EXPENSE"; amount: string; occurredAt: string }) => Promise<void>;
+}) {
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setPending(true);
+    setError("");
+    try {
+      await onSave(transaction, {
+        name: String(data.get("name")),
+        category: String(data.get("category")),
+        type: String(data.get("type")) as "INCOME" | "EXPENSE",
+        amount: String(data.get("amount")),
+        occurredAt: String(data.get("occurredAt")),
+      });
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to update transaction.");
+    } finally {
+      setPending(false);
+    }
+  }
+  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <section className="dialog" role="dialog" aria-modal="true" aria-labelledby="edit-transaction-title">
+      <div className="dialog-heading"><div><p className="eyebrow">KEEP YOUR RECORDS ACCURATE</p><h2 id="edit-transaction-title">Edit transaction</h2></div><button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={18} /></button></div>
+      <form className="transaction-form" onSubmit={(event) => void submit(event)}>
+        <label>Description<input name="name" defaultValue={transaction.name} maxLength={120} required /></label>
+        <label>Category<select name="category" defaultValue={transaction.category}>{["Housing", "Groceries", "Food", "Transport", "Shopping", "Healthcare", "Entertainment", "Education", "EMI", "Utilities", "Travel", "Salary", "Other"].map((item) => <option key={item}>{item}</option>)}</select></label>
+        <div className="form-grid"><label>Type<select name="type" defaultValue={transaction.amount >= 0 ? "INCOME" : "EXPENSE"}><option value="INCOME">Income</option><option value="EXPENSE">Expense</option></select></label><label>Amount (₹)<input name="amount" type="number" min="0.01" max="999999999999.99" step="0.01" defaultValue={transaction.amountDecimal ?? Math.abs(transaction.amount).toFixed(2)} required /></label></div>
+        <label>Date<input name="occurredAt" type="date" defaultValue={transaction.occurredAt ?? new Date().toISOString().slice(0, 10)} required /></label>
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
+        <button className="primary-button full-button" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>
+      </form>
+    </section>
+  </div>;
+}
+
 function Overview({
   transactions,
   onNavigate,
   onAddTransaction,
   liveData,
+  liveBills,
+  liveGoals,
   safeToSpend,
   userName,
 }: {
@@ -397,6 +534,8 @@ function Overview({
   onNavigate: (section: Section) => void;
   onAddTransaction: () => void;
   liveData: LiveOverview | null;
+  liveBills: LiveBill[] | null;
+  liveGoals: LiveGoal[] | null;
   safeToSpend?: number;
   userName?: string;
 }) {
@@ -418,6 +557,17 @@ function Overview({
   const availableToSpend = safeToSpend ?? (liveData ? undefined : 14280);
   const displayedCategories = liveData ? liveCategories ?? [] : categoryData;
   const todayLabel = useSyncExternalStore(subscribeToToday, getTodayLabel, getServerTodayLabel);
+  const todayDate = useSyncExternalStore(subscribeToToday, getTodayDate, getServerTodayDate);
+  const upcomingBills = liveBills === null
+    ? null
+    : liveBills.filter((bill) => bill.active)
+      .map((bill) => ({ ...bill, date: nextBillDate(bill.dueDay, todayDate) }))
+      .sort((left, right) => left.date.localeCompare(right.date))
+      .slice(0, 3);
+  const primaryGoal = liveGoals?.[0] ?? null;
+  const goalProgress = primaryGoal && Number(primaryGoal.targetAmount) > 0
+    ? Math.min(100, (Number(primaryGoal.savedAmount) / Number(primaryGoal.targetAmount)) * 100)
+    : 0;
 
   return (
     <>
@@ -504,8 +654,10 @@ function Overview({
 
         <section className="panel insight-panel">
           <div className="insight-top"><span className="insight-spark"><Sparkles size={16} /></span><span className="eyebrow">A THOUGHT FOR YOU</span></div>
-          <h2>You&apos;re finding a good rhythm.</h2>
-          <p>You&apos;ve spent <strong>12% less on dining</strong> this month than last. That&apos;s an extra {money(2400)} staying in your pocket.</p>
+          <h2>{liveData ? "Your recorded spending, clearly." : "You're finding a good rhythm."}</h2>
+          <p>{liveData
+            ? <>Your saved transactions show <strong>{money(monthlyExpenses)}</strong> in expenses this month. Add earlier transactions to compare months.</>
+            : <>You&apos;ve spent <strong>12% less on dining</strong> this month than last. That&apos;s an extra {money(2400)} staying in your pocket.</>}</p>
           <button className="text-button" onClick={() => onNavigate("Financial Insights")}>Explore your insights <ArrowRight size={14} /></button>
         </section>
 
@@ -514,9 +666,15 @@ function Overview({
             <div><h2>Coming up</h2><p>Your next few commitments</p></div>
             <button className="text-button" onClick={() => onNavigate("Bills & Subscriptions")}>See all <ArrowRight size={14} /></button>
           </div>
-          <div className="bill-row"><span className="bill-icon electricity"><span>ϟ</span></span><span className="bill-name"><strong>Electricity</strong><small>Due in 2 days · Jun 25</small></span><strong>{money(1850)}</strong></div>
-          <div className="bill-row"><span className="bill-icon internet"><span>⌁</span></span><span className="bill-name"><strong>Home internet</strong><small>Due in 5 days · Jun 28</small></span><strong>{money(999)}</strong></div>
-          <div className="bill-row"><span className="bill-icon card"><CreditCard size={16} /></span><span className="bill-name"><strong>Credit card</strong><small>Due in 8 days · Jul 1</small></span><strong>{money(6240)}</strong></div>
+          {upcomingBills === null
+            ? <>
+                <div className="bill-row"><span className="bill-icon electricity"><span>ϟ</span></span><span className="bill-name"><strong>Electricity</strong><small>Due in 2 days · Jun 25</small></span><strong>{money(1850)}</strong></div>
+                <div className="bill-row"><span className="bill-icon internet"><span>⌁</span></span><span className="bill-name"><strong>Home internet</strong><small>Due in 5 days · Jun 28</small></span><strong>{money(999)}</strong></div>
+                <div className="bill-row"><span className="bill-icon card"><CreditCard size={16} /></span><span className="bill-name"><strong>Credit card</strong><small>Due in 8 days · Jul 1</small></span><strong>{money(6240)}</strong></div>
+              </>
+            : upcomingBills.length
+              ? upcomingBills.map((bill) => <div className="bill-row" key={bill.id}><span className="bill-icon card"><CreditCard size={16} /></span><span className="bill-name"><strong>{bill.name}</strong><small>{bill.category} · Due {new Date(`${bill.date}T00:00:00`).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}</small></span><strong>{money(Number(bill.amount))}</strong></div>)
+              : <p className="empty-note">No recurring payments saved yet.</p>}
         </section>
 
         <section className="panel transactions-panel">
@@ -528,11 +686,22 @@ function Overview({
         </section>
 
         <section className="panel goal-panel">
-          <div className="panel-heading"><div><h2>A little closer</h2><p>Your emergency fund goal</p></div></div>
-          <div className="goal-amounts"><strong>{money(64200)}</strong><span>of {money(100000)}</span></div>
-          <div className="progress-track"><span style={{ width: "64%" }} /></div>
-          <div className="goal-foot"><span>64% there</span><button className="text-button" onClick={() => onNavigate("Financial Goals")}>View goal <ArrowRight size={14} /></button></div>
-          <p className="goal-tip"><span>✳</span> At this pace, you&apos;ll reach your goal by October.</p>
+          <div className="panel-heading"><div><h2>{primaryGoal?.name ?? (liveGoals === null ? "A little closer" : "Your goals")}</h2><p>{primaryGoal ? "Your savings goal" : liveGoals === null ? "Your emergency fund goal" : "Create a goal to start tracking progress"}</p></div></div>
+          {primaryGoal
+            ? <>
+                <div className="goal-amounts"><strong>{money(Number(primaryGoal.savedAmount))}</strong><span>of {money(Number(primaryGoal.targetAmount))}</span></div>
+                <div className="progress-track"><span style={{ width: `${goalProgress}%` }} /></div>
+                <div className="goal-foot"><span>{goalProgress.toFixed(0)}% there</span><button className="text-button" onClick={() => onNavigate("Financial Goals")}>View goal <ArrowRight size={14} /></button></div>
+                <p className="goal-tip">{primaryGoal.targetDate ? `Target date ${primaryGoal.targetDate}.` : "Add a target date to calculate a monthly plan."}</p>
+              </>
+            : liveGoals === null
+              ? <>
+                  <div className="goal-amounts"><strong>{money(64200)}</strong><span>of {money(100000)}</span></div>
+                  <div className="progress-track"><span style={{ width: "64%" }} /></div>
+                  <div className="goal-foot"><span>64% there</span><button className="text-button" onClick={() => onNavigate("Financial Goals")}>View goal <ArrowRight size={14} /></button></div>
+                  <p className="goal-tip"><span>✳</span> At this pace, you&apos;ll reach your goal by October.</p>
+                </>
+              : <button className="text-button" onClick={() => onNavigate("Financial Goals")}>Create your first goal <ArrowRight size={14} /></button>}
         </section>
       </div>
     </>
@@ -646,7 +815,13 @@ function Workspace({
           { label: "Daily guide", value: "—", note: "Available after setup" },
           { label: "Monthly discretionary", value: "—", note: "Available after setup" },
         ]
-    : details.stats;
+    : section === "Settings"
+      ? [
+          { label: "Currency", value: "INR · ₹", note: "Indian number grouping" },
+          { label: "Security", value: "Private", note: "Account-scoped access" },
+          { label: "Data", value: isSignedIn ? "Exportable" : "No account data", note: "You control your records" },
+        ]
+      : details.stats;
 
   return (
     <>
@@ -677,6 +852,15 @@ function Workspace({
             {isSignedIn
               ? <FinancialProfileForm onSave={onSaveProfile} />
               : <p className="data-note">Sign in to save a financial plan and use personalized calculations.</p>}
+            {isSignedIn ? <div className="settings-account-actions">
+              <a className="secondary-button" href="/api/account"><Download size={15} /> Export account data</a>
+              <button className="secondary-button danger-action" onClick={async () => {
+                if (!window.confirm("Permanently delete your account and all its financial records? This cannot be undone.")) return;
+                const response = await fetch("/api/account", { method: "DELETE" });
+                if (response.ok) window.location.reload();
+                else window.alert("Unable to delete your account. Please try again.");
+              }}>Delete account</button>
+            </div> : null}
             </>
           ) : (
             <div className="detail-list">{details.items.map((item, index) => <div key={item}><span className={`detail-icon detail-${index}`}><Check size={15} /></span><span>{item}</span><ChevronRight size={16} /></div>)}</div>
@@ -685,49 +869,129 @@ function Workspace({
         <aside className="panel assumptions-panel">
           <span className="eyebrow">A NOTE ON YOUR NUMBERS</span>
           <h2>Helpful, not certain.</h2>
-          <p>These figures use the sample information shown in your workspace. They&apos;re here to help you explore, not to promise a particular outcome.</p>
+          <p>Personal settings apply only to your account. No bank connection is configured; you control which financial details you enter.</p>
           <div className="assumptions-line"><ShieldCheck size={16} /><span>No bank account connected</span></div>
-          <div className="assumptions-line"><CalendarDays size={16} /><span>Last updated just now</span></div>
-          <p className="data-note">This workspace uses sample data only. No account information is connected.</p>
+          <div className="assumptions-line"><CalendarDays size={16} /><span>All monetary values are in Indian rupees</span></div>
+          <p className="data-note">Your monthly plan is saved to your private account and can be exported or deleted in Settings.</p>
         </aside>
       </div>
     </>
   );
 }
 
-function Coach() {
+function Coach({ signedIn }: { signedIn: boolean }) {
   const prompts = ["Can I afford a new car?", "Where did my money go this month?", "How much should I save?", "Help me become debt-free."];
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [chatText, setChatText] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [history, setHistory] = useState<{ id: string; title: string; lastMessage: string | null }[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
 
-  function askCoach(text: string) {
+  useEffect(() => {
+    if (!signedIn) return;
+    fetch("/api/coach", { cache: "no-store" })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((data) => { if (data) setHistory(data.conversations); })
+      .catch(() => setError("Unable to load previous conversations."));
+  }, [signedIn]);
+
+  async function askCoach(text: string) {
     if (!text.trim()) return;
+    if (!signedIn) {
+      setError("Sign in to ask questions using your private financial data.");
+      return;
+    }
     setQuestion(text);
-    setAnswer("I can help you think this through. Based on the sample figures in your workspace, you have ₹14,280 available to spend for the rest of June, after your planned bills and savings. A bigger purchase may affect that cushion, so it can help to compare the upfront cost with your next payday. This is an estimate using sample data—not connected bank information or financial advice.");
+    setAnswer("");
     setChatText("");
+    setError("");
+    setLoading(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const response = await fetch("/api/coach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text, ...(conversationId ? { conversationId } : {}) }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error ?? "Unable to contact the money coach.");
+      }
+      if (!response.body) throw new Error("The AI provider returned an empty response.");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        let eventType = "message";
+        for (const line of lines) {
+          if (line.startsWith("event: ")) eventType = line.slice(7);
+          if (!line.startsWith("data: ")) continue;
+          const payload = JSON.parse(line.slice(6));
+          if (eventType === "done") {
+            setConversationId(payload.conversationId);
+            setHistory((current) => [{ id: payload.conversationId, title: text.slice(0, 120), lastMessage: answer }, ...current.filter((item) => item.id !== payload.conversationId)]);
+          } else if (eventType === "error") setError(payload.error);
+          else if (typeof payload.text === "string") setAnswer((current) => current + payload.text);
+          eventType = "message";
+        }
+      }
+    } catch (reason) {
+      if (!(reason instanceof DOMException && reason.name === "AbortError")) {
+        setError(reason instanceof Error ? reason.message : "The money coach is unavailable.");
+      }
+    } finally {
+      setLoading(false);
+      abortRef.current = null;
+    }
+  }
+
+  async function openConversation(id: string) {
+    setError("");
+    try {
+      const response = await fetch(`/api/coach/${id}`, { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Unable to open the conversation.");
+      const messages = data.messages as { role: string; content: string }[];
+      setConversationId(id);
+      setQuestion([...messages].reverse().find((message) => message.role === "USER")?.content ?? data.conversation.title);
+      setAnswer([...messages].reverse().find((message) => message.role === "ASSISTANT")?.content ?? "");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to open the conversation.");
+    }
   }
 
   return (
     <>
-      <div className="coach-topline"><span className="coach-status"><span /> YOUR PRIVATE MONEY SPACE</span></div>
+      <div className="coach-topline"><span className="coach-status"><span /> YOUR PRIVATE MONEY SPACE</span>{conversationId ? <button className="text-button" onClick={() => { setConversationId(null); setQuestion(""); setAnswer(""); setError(""); }}>New conversation <Plus size={14} /></button> : null}</div>
+      {!signedIn ? <section className="panel data-gate"><ShieldCheck size={22} /><h2>Your real financial context is private.</h2><p>Sign in to use the money coach. It will only receive financial details saved in your account.</p></section> : history.length ? <nav className="conversation-history" aria-label="Recent coach conversations">{history.slice(0, 5).map((item) => <button key={item.id} className={conversationId === item.id ? "selected" : ""} onClick={() => void openConversation(item.id)}>{item.title}</button>)}</nav> : null}
       <div className={`coach-content ${question ? "has-conversation" : ""}`}>
         {!question ? <div className="coach-empty">
           <span className="coach-symbol"><Sparkles size={23} strokeWidth={1.5} /></span>
           <p className="eyebrow">A LITTLE CLARITY GOES A LONG WAY</p>
           <h1>Let&apos;s make your money<br />work smarter.</h1>
           <p className="coach-description">Ask anything about your finances. Understand your spending, explore decisions, and plan your future.</p>
-          <div className="prompt-grid">{prompts.map((prompt) => <button key={prompt} onClick={() => askCoach(prompt)}>{prompt}<ArrowUpRight size={14} /></button>)}</div>
+          <div className="prompt-grid">{prompts.map((prompt) => <button key={prompt} onClick={() => void askCoach(prompt)}>{prompt}<ArrowUpRight size={14} /></button>)}</div>
         </div> : <div className="conversation">
           <p className="eyebrow">YOUR CONVERSATION</p><div className="user-question">{question}</div>
-          <div className="coach-answer"><span className="coach-symbol small"><Sparkles size={16} /></span><div><p>{answer}</p><small>Based on sample information · Check assumptions before making a decision</small></div></div>
-          <button className="text-button" onClick={() => askCoach(question)}>Ask again <ArrowRight size={14} /></button>
+          <div className="coach-answer"><span className="coach-symbol small"><Sparkles size={16} /></span><div><p>{answer || (loading ? "Thinking…" : "")}</p><small>Grounded in saved details where available · Verify assumptions before making a decision</small></div></div>
+          {answer ? <button className="text-button" onClick={() => void navigator.clipboard.writeText(answer)}>Copy response <ArrowRight size={14} /></button> : null}
         </div>}
-        <form className="composer" onSubmit={(event) => { event.preventDefault(); askCoach(chatText); }}>
-          <textarea aria-label="Ask PaisaPilot a question" placeholder="Ask anything about your money..." value={chatText} onChange={(event) => setChatText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); askCoach(chatText); } }} rows={2} />
-          <div className="composer-bottom"><span>Thoughtful guidance, grounded in your numbers.</span><button className="send-button" type="submit" aria-label="Send message" disabled={!chatText.trim()}><Send size={16} /></button></div>
+        <form className="composer" onSubmit={(event) => { event.preventDefault(); void askCoach(chatText); }}>
+          <textarea aria-label="Ask PaisaPilot a question" placeholder={signedIn ? "Ask anything about your money..." : "Sign in to ask about your finances"} value={chatText} disabled={!signedIn || loading} onChange={(event) => setChatText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void askCoach(chatText); } }} rows={2} />
+          <div className="composer-bottom"><span>Thoughtful guidance, grounded in your numbers.</span>{loading ? <button className="secondary-button" type="button" onClick={() => abortRef.current?.abort()}>Stop</button> : <button className="send-button" type="submit" aria-label="Send message" disabled={!chatText.trim() || !signedIn}><Send size={16} /></button>}</div>
         </form>
-        <p className="coach-disclaimer"><CircleHelp size={13} /> PaisaPilot can make mistakes. Your financial information stays under your control.</p>
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
+        <p className="coach-disclaimer"><CircleHelp size={13} /> AI can make mistakes. It does not execute payments or replace qualified financial advice.</p>
       </div>
     </>
   );
@@ -742,9 +1006,17 @@ export default function Home() {
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [transactions, setTransactions] = useState(transactionsSeed);
+  const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [csvNotice, setCsvNotice] = useState("");
   const [user, setUser] = useState<SessionUser | null>(null);
   const [liveOverview, setLiveOverview] = useState<LiveOverview | null>(null);
   const [liveSafeToSpend, setLiveSafeToSpend] = useState<LiveSafeToSpend | null>(null);
+  const [liveBills, setLiveBills] = useState<LiveBill[] | null>(null);
+  const [liveGoals, setLiveGoals] = useState<LiveGoal[] | null>(null);
   const [apiNotice, setApiNotice] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -764,6 +1036,15 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    function handleWorkspaceNavigation(event: Event) {
+      const section = (event as CustomEvent<Section>).detail;
+      if (navigation.some((group) => group.some((item) => item.label === section))) navigate(section);
+    }
+    window.addEventListener("paisapilot:navigate", handleWorkspaceNavigation);
+    return () => window.removeEventListener("paisapilot:navigate", handleWorkspaceNavigation);
+  }, []);
+
+  useEffect(() => {
     let active = true;
     fetch("/api/auth/session", { cache: "no-store" })
       .then(async (response) => response.ok ? response.json() : null)
@@ -775,6 +1056,8 @@ export default function Home() {
         setTransactions(accountData.transactions);
         setLiveOverview(accountData.overview);
         setLiveSafeToSpend(accountData.safeToSpend);
+        setLiveBills(accountData.bills);
+        setLiveGoals(accountData.goals);
       })
       .catch(() => {
         if (active) setApiNotice("Unable to load your account data. Check your connection and try again.");
@@ -783,8 +1066,14 @@ export default function Home() {
   }, []);
 
   const filteredTransactions = useMemo(
-    () => transactions.filter((transaction) => `${transaction.name} ${transaction.category}`.toLowerCase().includes(search.toLowerCase())),
-    [transactions, search],
+    () => transactions.filter((transaction) =>
+      `${transaction.name} ${transaction.category}`.toLowerCase().includes(search.toLowerCase()) &&
+      (!categoryFilter || transaction.category === categoryFilter) &&
+      (!typeFilter || (typeFilter === "INCOME" ? transaction.amount > 0 : transaction.amount < 0)) &&
+      (!dateFrom || !transaction.occurredAt || transaction.occurredAt >= dateFrom) &&
+      (!dateTo || !transaction.occurredAt || transaction.occurredAt <= dateTo),
+    ),
+    [transactions, search, categoryFilter, typeFilter, dateFrom, dateTo],
   );
 
   function navigate(section: Section, preserveSearch = false) {
@@ -798,6 +1087,14 @@ export default function Home() {
     window.dispatchEvent(new Event("paisapilot-theme-change"));
   }
 
+  function applyAccountData(accountData: Awaited<ReturnType<typeof fetchAccountData>>) {
+    setTransactions(accountData.transactions);
+    setLiveOverview(accountData.overview);
+    setLiveSafeToSpend(accountData.safeToSpend);
+    setLiveBills(accountData.bills);
+    setLiveGoals(accountData.goals);
+  }
+
   async function saveTransaction(transaction: Transaction) {
     if (user) {
       const response = await fetch("/api/transactions", {
@@ -807,18 +1104,135 @@ export default function Home() {
           name: transaction.name,
           category: transaction.category,
           type: transaction.amount > 0 ? "INCOME" : "EXPENSE",
-          amount: Math.abs(transaction.amount).toFixed(2),
+          amount: transaction.amountDecimal ?? Math.abs(transaction.amount).toFixed(2),
+          ...(transaction.occurredAt ? { occurredAt: transaction.occurredAt } : {}),
         }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Unable to save the transaction.");
       const created = mapApiTransaction(data.transaction);
       setTransactions((current) => [created, ...current]);
+      const refreshed = await fetchAccountData();
+      applyAccountData(refreshed);
       setApiNotice("");
     } else {
       setTransactions((current) => [transaction, ...current]);
     }
     setDialogOpen(false);
+  }
+
+  async function updateTransaction(transaction: Transaction, values: { name: string; category: string; type: "INCOME" | "EXPENSE"; amount: string; occurredAt: string }) {
+    const updated = {
+      ...transaction,
+      ...mapApiTransaction({
+        id: transaction.id ?? "",
+        ...values,
+        amount: values.amount,
+        occurredAt: values.occurredAt,
+      }),
+      amountDecimal: values.amount,
+    };
+    if (user && transaction.id) {
+      const response = await fetch(`/api/transactions/${transaction.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(values),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Unable to update transaction.");
+      setTransactions((current) => current.map((item) => item.id === transaction.id ? mapApiTransaction(data.transaction) : item));
+    } else {
+      setTransactions((current) => current.map((item) => item === transaction ? updated : item));
+    }
+    if (user) applyAccountData(await fetchAccountData());
+    setSelectedTransaction(null);
+  }
+
+  async function deleteTransaction(transaction: Transaction) {
+    if (!window.confirm(`Delete “${transaction.name}”? This cannot be undone.`)) return;
+    if (user && transaction.id) {
+      const response = await fetch(`/api/transactions/${transaction.id}`, { method: "DELETE" });
+      const data = await response.json();
+      if (!response.ok) {
+        setApiNotice(data.error ?? "Unable to delete transaction.");
+        return;
+      }
+    }
+    setTransactions((current) => current.filter((item) => item !== transaction));
+    if (user) applyAccountData(await fetchAccountData());
+  }
+
+  function exportTransactions() {
+    const fields = ["name", "category", "type", "amount", "occurredAt"];
+    const quote = (value: string) => {
+      const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const rows = [
+      fields.join(","),
+      ...transactions.map((item) => [
+        item.name,
+        item.category,
+        item.amount > 0 ? "INCOME" : "EXPENSE",
+        item.amountDecimal ?? Math.abs(item.amount).toFixed(2),
+        item.occurredAt ?? "",
+      ].map(quote).join(",")),
+    ];
+    const url = URL.createObjectURL(new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "paisapilot-transactions.csv";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function importTransactions(file?: File) {
+    if (!file) return;
+    if (file.size > 1_000_000) {
+      setCsvNotice("CSV import is limited to 1 MB per file.");
+      return;
+    }
+    if (!user) {
+      setCsvNotice("Sign in before importing financial records.");
+      return;
+    }
+    setCsvNotice("");
+    try {
+      const rows = parseCsv(await file.text());
+      if (rows.length > 1001) {
+        setCsvNotice("CSV import is limited to 1,000 transactions per file.");
+        return;
+      }
+      const header = (rows.shift() ?? []).map((value) => value.trim().toLowerCase());
+      const index = (key: string) => header.indexOf(key);
+      const imported: Transaction[] = [];
+      let failed = 0;
+      for (const row of rows) {
+        const name = row[index("name")]?.trim();
+        const category = row[index("category")]?.trim();
+        const type = row[index("type")]?.trim().toUpperCase();
+        const amount = row[index("amount")]?.trim();
+        const occurredAt = row[index("occurredat")]?.trim() || row[index("date")]?.trim();
+        if (!name || !category || !amount || (type !== "INCOME" && type !== "EXPENSE")) { failed += 1; continue; }
+        try {
+          const response = await fetch("/api/transactions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, category, type, amount, ...(occurredAt ? { occurredAt } : {}) }),
+          });
+          const data = await response.json();
+          if (!response.ok) throw new Error();
+          imported.push(mapApiTransaction(data.transaction));
+        } catch {
+          failed += 1;
+        }
+      }
+      setTransactions((current) => [...imported, ...current]);
+      if (imported.length) applyAccountData(await fetchAccountData());
+      setCsvNotice(`${imported.length} imported${failed ? ` · ${failed} row${failed === 1 ? "" : "s"} skipped` : ""}.`);
+    } catch {
+      setCsvNotice("Unable to read this CSV. Use the template columns: name, category, type, amount, occurredAt.");
+    }
   }
 
   async function signIn(userData: SessionUser) {
@@ -827,6 +1241,8 @@ export default function Home() {
     setTransactions(accountData.transactions);
     setLiveOverview(accountData.overview);
     setLiveSafeToSpend(accountData.safeToSpend);
+    setLiveBills(accountData.bills);
+    setLiveGoals(accountData.goals);
     setApiNotice("");
     setAccountDialogOpen(false);
   }
@@ -844,6 +1260,8 @@ export default function Home() {
     if (!safeResponse.ok) throw new Error("Your plan was saved, but the Safe to Spend estimate could not be calculated.");
     const safeData = await safeResponse.json();
     setLiveSafeToSpend(safeData as LiveSafeToSpend);
+    const refreshed = await fetchAccountData();
+    applyAccountData(refreshed);
     setApiNotice("");
   }
 
@@ -856,6 +1274,8 @@ export default function Home() {
     setUser(null);
     setLiveOverview(null);
     setLiveSafeToSpend(null);
+    setLiveBills(null);
+    setLiveGoals(null);
     setTransactions(transactionsSeed);
     setApiNotice("");
   }
@@ -879,8 +1299,8 @@ export default function Home() {
           </div>)}
         </nav>
         <div className="sidebar-bottom">
-          <div className="sidebar-help"><span className="help-mark"><Sparkles size={15} /></span><span><strong>A little help?</strong><small>Meet your money coach</small></span><ChevronRight size={15} /></div>
-          <div className="profile-button"><span className="avatar profile-avatar">AS</span><span className="workspace-label"><strong>Aditi Sharma</strong><small>Personal plan</small></span></div>
+          <button className="sidebar-help" onClick={() => navigate("AI Money Coach")}><span className="help-mark"><Sparkles size={15} /></span><span><strong>A little help?</strong><small>Meet your money coach</small></span><ChevronRight size={15} /></button>
+          <div className="profile-button"><span className="avatar profile-avatar">{(user?.name ?? "AS").split(" ").map((part) => part[0]).slice(0, 2).join("")}</span><span className="workspace-label"><strong>{user?.name ?? "Aditi Sharma"}</strong><small>{user ? "Personal account" : "Demo account"}</small></span></div>
           <button className="theme-toggle" onClick={toggleTheme} aria-label={darkMode ? "Switch to light appearance" : "Switch to dark appearance"} aria-pressed={darkMode}>{darkMode ? <Sun size={15} /> : <Moon size={15} />}<span>{darkMode ? "Light appearance" : "Dark appearance"}</span><span className="toggle-track"><i /></span></button>
         </div>
       </aside>
@@ -901,17 +1321,36 @@ export default function Home() {
 
         <div className="workspace-content">
           {apiNotice ? <p className="api-notice" role="status">{apiNotice}</p> : null}
-          {activeSection === "Overview" ? <Overview transactions={transactions} onNavigate={navigate} onAddTransaction={() => setDialogOpen(true)} liveData={liveOverview} safeToSpend={liveSafeToSpend ? Number(liveSafeToSpend.safeToSpend) : undefined} userName={user?.name.split(" ")[0]} /> : null}
+          {activeSection === "Overview" ? <Overview transactions={transactions} onNavigate={navigate} onAddTransaction={() => setDialogOpen(true)} liveData={liveOverview} liveBills={liveBills} liveGoals={liveGoals} safeToSpend={liveSafeToSpend ? Number(liveSafeToSpend.safeToSpend) : undefined} userName={user?.name.split(" ")[0]} /> : null}
           {activeSection === "Transactions" ? <>
-            <div className="page-heading"><div><p className="eyebrow">EVERY LITTLE THING, IN ONE PLACE</p><h1>Transactions</h1><p className="page-subtitle">Your money, moving. Search and make sense of it all.</p></div><button className="primary-button" onClick={() => setDialogOpen(true)}><Plus size={16} /> Add transaction</button></div>
-            <section className="panel full-transactions"><div className="panel-heading"><div><h2>June activity</h2><p>{filteredTransactions.length} transactions · Updated just now</p></div><span className="period-label"><CalendarDays size={14} /> This month</span></div><TransactionRows rows={filteredTransactions} /></section>
+            <div className="page-heading"><div><p className="eyebrow">EVERY LITTLE THING, IN ONE PLACE</p><h1>Transactions</h1><p className="page-subtitle">Record, filter, edit, and export your money movements.</p></div><div className="transaction-toolbar">
+              <button className="secondary-button" onClick={exportTransactions}><Download size={15} /> Export CSV</button>
+              <label className="secondary-button csv-import"><Upload size={15} /> Import CSV<input type="file" accept=".csv,text/csv" onChange={(event) => { void importTransactions(event.target.files?.[0]); event.currentTarget.value = ""; }} /></label>
+              <button className="primary-button" onClick={() => setDialogOpen(true)}><Plus size={16} /> Add transaction</button>
+            </div></div>
+            {csvNotice ? <p className="api-notice" role="status">{csvNotice}</p> : null}
+            <section className="panel full-transactions">
+              <div className="panel-heading"><div><h2>All activity</h2><p>{filteredTransactions.length} matching transactions</p></div><span className="period-label"><CalendarDays size={14} /> Saved records</span></div>
+              <div className="transaction-filters">
+                <select aria-label="Filter by category" value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}><option value="">All categories</option>{["Housing", "Groceries", "Food", "Transport", "Shopping", "Healthcare", "Entertainment", "Education", "EMI", "Utilities", "Travel", "Salary", "Other"].map((item) => <option key={item}>{item}</option>)}</select>
+                <select aria-label="Filter by type" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}><option value="">Income and expenses</option><option value="INCOME">Income</option><option value="EXPENSE">Expenses</option></select>
+                <label>From<input aria-label="Filter date from" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></label>
+                <label>To<input aria-label="Filter date to" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></label>
+              </div>
+              <TransactionRows rows={filteredTransactions} onEdit={setSelectedTransaction} onDelete={(transaction) => void deleteTransaction(transaction)} />
+            </section>
           </> : null}
-          {activeSection === "AI Money Coach" ? <Coach /> : null}
-          {activeSection !== "Overview" && activeSection !== "Transactions" && activeSection !== "AI Money Coach" ? <Workspace section={activeSection} onToggleTheme={toggleTheme} isSignedIn={Boolean(user)} safeToSpend={liveSafeToSpend} onSaveProfile={saveFinancialProfile} /> : null}
+          {activeSection === "AI Money Coach" ? <Coach signedIn={Boolean(user)} /> : null}
+          {activeSection !== "Overview" && activeSection !== "Transactions" && activeSection !== "AI Money Coach" ? (
+            activeSection === "Settings"
+              ? <Workspace section={activeSection} onToggleTheme={toggleTheme} isSignedIn={Boolean(user)} safeToSpend={liveSafeToSpend} onSaveProfile={saveFinancialProfile} />
+              : <ProductWorkspace section={activeSection} signedIn={Boolean(user)} safeToSpend={liveSafeToSpend} onSaveProfile={saveFinancialProfile} onToggleTheme={toggleTheme} onSignIn={() => setAccountDialogOpen(true)} />
+          ) : null}
           <footer className="workspace-footer"><span>Made for your money, not the other way around.</span><span><ShieldCheck size={13} /> Your finances stay private</span></footer>
         </div>
       </section>
       {dialogOpen ? <NewTransactionDialog onClose={() => setDialogOpen(false)} onSave={saveTransaction} /> : null}
+      {selectedTransaction ? <EditTransactionDialog transaction={selectedTransaction} onClose={() => setSelectedTransaction(null)} onSave={updateTransaction} /> : null}
       {accountDialogOpen ? <AccountAccessDialog onClose={() => setAccountDialogOpen(false)} onAuthenticated={signIn} /> : null}
       <button className="mobile-theme-button icon-button" aria-label="Toggle theme" onClick={toggleTheme}>{darkMode ? <Sun size={17} /> : <Moon size={17} />}</button>
     </main>

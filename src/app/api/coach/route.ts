@@ -80,6 +80,11 @@ export async function POST(request: Request) {
       INSERT INTO ai_messages (conversation_id, role, content)
       VALUES (${activeConversationId}, 'USER', ${parsed.data.message})
     `;
+    const history = await sql`
+      SELECT role, content FROM ai_messages
+      WHERE conversation_id = ${activeConversationId}
+      ORDER BY created_at DESC LIMIT 20
+    `;
 
     const financialContext = profile ? {
       profile,
@@ -121,7 +126,10 @@ export async function POST(request: Request) {
               safeToSpendPaise: safeBudget?.safeToSpendPaise.toString() ?? null,
             })}. Clearly identify missing data, assumptions, and uncertainty. Do not recommend specific investments or financial products, execute transactions, or present yourself as a financial adviser. Organize helpful answers into: Understanding your situation; Financial calculation; Potential consequences; Alternatives; Next steps. Keep the answer concise.`,
           },
-          { role: "user", content: parsed.data.message },
+          ...history.reverse().map((message) => ({
+            role: message.role === "USER" ? "user" : "assistant",
+            content: message.content,
+          })),
         ],
       }),
     });

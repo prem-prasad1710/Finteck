@@ -1,10 +1,21 @@
 import { z } from "zod";
+import { parseMoneyToMinorUnits, parsePercentageToTenThousandths } from "@/lib/finance/money";
 import { currentUser } from "@/lib/server/auth";
 import { getDatabase } from "@/lib/server/db";
 import { errorResponse, readJson, serverError } from "@/lib/server/http";
 
 type Context = { params: Promise<{ resource: string; id: string }> };
 const idSchema = z.uuid();
+const money = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/);
+const positiveMoney = money.refine((amount) => parseMoneyToMinorUnits(amount) > 0n);
+const annualRate = z.string().regex(/^(?:0|[1-9]\d{0,2})(?:\.\d{1,4})?$/)
+  .refine((rate) => {
+    try {
+      return parsePercentageToTenThousandths(rate) <= 1_000_000n;
+    } catch {
+      return false;
+    }
+  });
 
 export async function DELETE(_request: Request, context: Context) {
   const user = await currentUser();
@@ -72,10 +83,10 @@ export async function PATCH(request: Request, context: Context) {
     if (resource === "goals") {
       const value = z.object({
         name: z.string().trim().min(1).max(120).optional(),
-        targetAmount: z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).optional(),
-        savedAmount: z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).optional(),
+        targetAmount: positiveMoney.optional(),
+        savedAmount: money.optional(),
         targetDate: z.iso.date().nullable().optional(),
-        monthlyContribution: z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).optional(),
+        monthlyContribution: money.optional(),
       }).strict().safeParse(input);
       if (!value.success || !Object.keys(value.data).length) return errorResponse("Check the goal values.", 400);
       [updated] = await sql`
@@ -94,7 +105,7 @@ export async function PATCH(request: Request, context: Context) {
       const value = z.object({
         name: z.string().trim().min(1).max(120).optional(),
         category: z.enum(["Housing", "Groceries", "Food", "Transport", "Shopping", "Healthcare", "Entertainment", "Education", "EMI", "Utilities", "Travel", "Other"]).optional(),
-        amount: z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).optional(),
+        amount: positiveMoney.optional(),
         dueDay: z.number().int().min(1).max(31).optional(),
         active: z.boolean().optional(),
       }).strict().safeParse(input);
@@ -112,9 +123,9 @@ export async function PATCH(request: Request, context: Context) {
     } else if (resource === "loans") {
       const value = z.object({
         name: z.string().trim().min(1).max(120).optional(),
-        outstandingPrincipal: z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).optional(),
-        annualInterestRate: z.string().regex(/^(?:0|[1-9]\d{0,2})(?:\.\d{1,4})?$/).optional(),
-        monthlyPayment: z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).optional(),
+        outstandingPrincipal: money.optional(),
+        annualInterestRate: annualRate.optional(),
+        monthlyPayment: money.optional(),
         nextDueDate: z.iso.date().nullable().optional(),
       }).strict().safeParse(input);
       if (!value.success || !Object.keys(value.data).length) return errorResponse("Check the loan values.", 400);
@@ -135,11 +146,11 @@ export async function PATCH(request: Request, context: Context) {
       const value = z.object({
         name: z.string().trim().min(1).max(120).optional(),
         inputs: z.object({
-          purchaseAmount: z.string(),
-          upfrontPayment: z.string(),
-          annualInterestRate: z.number(),
-          termMonths: z.number().int(),
-        }).strict().optional(),
+          purchaseAmount: positiveMoney,
+          upfrontPayment: money,
+          annualInterestRate: annualRate,
+          termMonths: z.number().int().min(1).max(600),
+        }).strict().refine((value) => parseMoneyToMinorUnits(value.upfrontPayment) <= parseMoneyToMinorUnits(value.purchaseAmount)).optional(),
       }).strict().safeParse(input);
       if (!value.success || !Object.keys(value.data).length) return errorResponse("Check the scenario values.", 400);
       [updated] = await sql`

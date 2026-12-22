@@ -1,4 +1,5 @@
-import { currentUser } from "@/lib/server/auth";
+import { cookies } from "next/headers";
+import { currentUser, sessionCookieName, sessionCookieOptions } from "@/lib/server/auth";
 import { getDatabase } from "@/lib/server/db";
 import { errorResponse, serverError } from "@/lib/server/http";
 
@@ -46,12 +47,8 @@ export async function DELETE() {
   try {
     const sql = getDatabase();
     await sql`DELETE FROM users WHERE id = ${user.id}`;
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Set-Cookie": "paisapilot_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-      },
-    });
+    (await cookies()).set(sessionCookieName, "", { ...sessionCookieOptions(), maxAge: 0 });
+    return new Response(null, { status: 204 });
   } catch (error) {
     return serverError(error);
   }

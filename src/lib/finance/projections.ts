@@ -16,7 +16,8 @@ export function calculateForecast({
   horizonDays = [7, 30, 60, 90],
 }: ForecastInputs) {
   const netMonthlyPaise = monthlyIncomePaise - monthlyObligationsPaise - monthlyVariableExpensesPaise;
-  const netDailyPaise = netMonthlyPaise / 30n;
+  const dailyRemainder = netMonthlyPaise % 30n;
+  const netDailyPaise = netMonthlyPaise / 30n - (netMonthlyPaise < 0n && dailyRemainder !== 0n ? 1n : 0n);
   let lowBalanceDay: number | null = null;
   const points = horizonDays.map((days) => {
     const balancePaise = currentBalancePaise + netDailyPaise * BigInt(days);

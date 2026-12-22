@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseMoneyToMinorUnits, parsePercentageToTenThousandths } from "@/lib/finance/money";
 import { currentUser } from "@/lib/server/auth";
 import { getDatabase } from "@/lib/server/db";
 import { errorResponse, readJson, serverError } from "@/lib/server/http";
@@ -8,10 +9,19 @@ const categories = [
   "Housing", "Groceries", "Food", "Transport", "Shopping", "Healthcare",
   "Entertainment", "Education", "EMI", "Utilities", "Travel", "Other",
 ] as const;
+const rate = z.string()
+  .regex(/^(?:0|[1-9]\d{0,2})(?:\.\d{1,4})?$/)
+  .refine((value) => {
+    try {
+      return parsePercentageToTenThousandths(value) <= 1_000_000n;
+    } catch {
+      return false;
+    }
+  });
 const schemas = {
   goals: z.object({
     name: z.string().trim().min(1).max(120),
-    targetAmount: money.refine((value) => Number(value) > 0),
+    targetAmount: money.refine((value) => parseMoneyToMinorUnits(value) > 0n),
     savedAmount: money.default("0"),
     targetDate: z.iso.date().nullable().optional(),
     monthlyContribution: money.default("0"),
@@ -19,25 +29,25 @@ const schemas = {
   bills: z.object({
     name: z.string().trim().min(1).max(120),
     category: z.enum(categories),
-    amount: money.refine((value) => Number(value) > 0),
+    amount: money.refine((value) => parseMoneyToMinorUnits(value) > 0n),
     dueDay: z.number().int().min(1).max(31),
     active: z.boolean().default(true),
   }).strict(),
   loans: z.object({
     name: z.string().trim().min(1).max(120),
     outstandingPrincipal: money,
-    annualInterestRate: z.string().regex(/^(?:0|[1-9]\d{0,2})(?:\.\d{1,4})?$/),
+    annualInterestRate: rate,
     monthlyPayment: money,
     nextDueDate: z.iso.date().nullable().optional(),
   }).strict(),
   scenarios: z.object({
     name: z.string().trim().min(1).max(120),
     inputs: z.object({
-      purchaseAmount: money,
+      purchaseAmount: money.refine((value) => parseMoneyToMinorUnits(value) > 0n),
       upfrontPayment: money,
-      annualInterestRate: z.number().min(0).max(100),
+      annualInterestRate: rate,
       termMonths: z.number().int().min(1).max(600),
-    }).strict(),
+    }).strict().refine((value) => parseMoneyToMinorUnits(value.upfrontPayment) <= parseMoneyToMinorUnits(value.purchaseAmount)),
   }).strict(),
 };
 

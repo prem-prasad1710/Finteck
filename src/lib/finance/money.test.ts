@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { formatMinorUnits, parseMoneyToMinorUnits } from "./money";
+import {
+  formatMinorUnits,
+  parseMoneyToMinorUnits,
+  parsePercentageToTenThousandths,
+} from "./money";
 
 describe("money conversion", () => {
   it("parses rupees into exact paise without floating point arithmetic", () => {
@@ -18,4 +22,10 @@ describe("money conversion", () => {
       expect(() => parseMoneyToMinorUnits(value)).toThrow();
     },
   );
+
+  it("parses rates into exact fixed-point units", () => {
+    expect(parsePercentageToTenThousandths("12.3456")).toBe(123456n);
+    expect(parsePercentageToTenThousandths("0.0001")).toBe(1n);
+    expect(() => parsePercentageToTenThousandths("100.0001")).toThrow();
+  });
 });

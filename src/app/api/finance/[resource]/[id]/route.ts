@@ -7,7 +7,13 @@ import { errorResponse, readJson, serverError } from "@/lib/server/http";
 type Context = { params: Promise<{ resource: string; id: string }> };
 const idSchema = z.uuid();
 const money = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/);
-const positiveMoney = money.refine((amount) => parseMoneyToMinorUnits(amount) > 0n);
+const positiveMoney = money.refine((amount) => {
+  try {
+    return parseMoneyToMinorUnits(amount) > 0n;
+  } catch {
+    return false;
+  }
+});
 const annualRate = z.string().regex(/^(?:0|[1-9]\d{0,2})(?:\.\d{1,4})?$/)
   .refine((rate) => {
     try {
@@ -150,7 +156,13 @@ export async function PATCH(request: Request, context: Context) {
           upfrontPayment: money,
           annualInterestRate: annualRate,
           termMonths: z.number().int().min(1).max(600),
-        }).strict().refine((value) => parseMoneyToMinorUnits(value.upfrontPayment) <= parseMoneyToMinorUnits(value.purchaseAmount)).optional(),
+        }).strict().refine((value) => {
+          try {
+            return parseMoneyToMinorUnits(value.upfrontPayment) <= parseMoneyToMinorUnits(value.purchaseAmount);
+          } catch {
+            return false;
+          }
+        }).optional(),
       }).strict().safeParse(input);
       if (!value.success || !Object.keys(value.data).length) return errorResponse("Check the scenario values.", 400);
       [updated] = await sql`

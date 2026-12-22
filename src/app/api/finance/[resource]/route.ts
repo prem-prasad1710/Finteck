@@ -5,6 +5,13 @@ import { getDatabase } from "@/lib/server/db";
 import { errorResponse, readJson, serverError } from "@/lib/server/http";
 
 const money = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/);
+const positiveMoney = money.refine((value) => {
+  try {
+    return parseMoneyToMinorUnits(value) > 0n;
+  } catch {
+    return false;
+  }
+});
 const categories = [
   "Housing", "Groceries", "Food", "Transport", "Shopping", "Healthcare",
   "Entertainment", "Education", "EMI", "Utilities", "Travel", "Other",
@@ -21,7 +28,7 @@ const rate = z.string()
 const schemas = {
   goals: z.object({
     name: z.string().trim().min(1).max(120),
-    targetAmount: money.refine((value) => parseMoneyToMinorUnits(value) > 0n),
+    targetAmount: positiveMoney,
     savedAmount: money.default("0"),
     targetDate: z.iso.date().nullable().optional(),
     monthlyContribution: money.default("0"),
@@ -29,7 +36,7 @@ const schemas = {
   bills: z.object({
     name: z.string().trim().min(1).max(120),
     category: z.enum(categories),
-    amount: money.refine((value) => parseMoneyToMinorUnits(value) > 0n),
+    amount: positiveMoney,
     dueDay: z.number().int().min(1).max(31),
     active: z.boolean().default(true),
   }).strict(),
@@ -43,11 +50,17 @@ const schemas = {
   scenarios: z.object({
     name: z.string().trim().min(1).max(120),
     inputs: z.object({
-      purchaseAmount: money.refine((value) => parseMoneyToMinorUnits(value) > 0n),
+      purchaseAmount: positiveMoney,
       upfrontPayment: money,
       annualInterestRate: rate,
       termMonths: z.number().int().min(1).max(600),
-    }).strict().refine((value) => parseMoneyToMinorUnits(value.upfrontPayment) <= parseMoneyToMinorUnits(value.purchaseAmount)),
+    }).strict().refine((value) => {
+      try {
+        return parseMoneyToMinorUnits(value.upfrontPayment) <= parseMoneyToMinorUnits(value.purchaseAmount);
+      } catch {
+        return false;
+      }
+    }),
   }).strict(),
 };
 
